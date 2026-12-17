@@ -21,7 +21,7 @@ from typing import Any, Dict, Optional, Union
 
 from pydantic import BaseModel, Field, field_validator
 
-from recipeboxer.config import is_usable_gemini_key
+from recipeboxer.config import get_settings, is_usable_gemini_key
 
 logger = logging.getLogger(__name__)
 
@@ -260,6 +260,7 @@ class SettingsStore:
         1. Keyring
         2. Settings file
         3. Environment variable (RECIPEBOXER_GEMINI_API_KEY or GEMINI_API_KEY)
+        4. Project .env file (via recipeboxer.config.Settings)
         """
         # 1. Keyring
         try:
@@ -281,7 +282,17 @@ class SettingsStore:
         if is_usable_gemini_key(env_key):
             return env_key
 
-        return None
+        # 4. .env file (pydantic-settings)
+        return self._dotenv_key()
+
+    @staticmethod
+    def _dotenv_key() -> Optional[str]:
+        """Returns the usable Gemini key from config.Settings (.env), or None."""
+        try:
+            key = get_settings().gemini_api_key
+        except Exception:
+            return None
+        return key if is_usable_gemini_key(key) else None
 
     def has_api_key(self) -> bool:
         """Checks if a valid, usable API key is configured."""
@@ -311,6 +322,10 @@ class SettingsStore:
         # 3. Environment
         env_key = os.environ.get("RECIPEBOXER_GEMINI_API_KEY") or os.environ.get("GEMINI_API_KEY")
         if is_usable_gemini_key(env_key):
+            return "environment"
+
+        # 4. .env file (reported as environment)
+        if self._dotenv_key() is not None:
             return "environment"
 
         return "none"

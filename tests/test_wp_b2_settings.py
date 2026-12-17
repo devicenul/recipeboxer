@@ -184,6 +184,53 @@ def test_settings_store_detects_environment_key(
     assert temp_settings_store.get_api_key() == "env-provided-key-xyz"
 
 
+def _fake_settings(key: Any) -> MagicMock:
+    return MagicMock(gemini_api_key=key)
+
+
+def test_settings_store_detects_dotenv_key(
+    temp_settings_store: SettingsStore,
+) -> None:
+    """A key visible only via config.Settings (.env) is detected as 'environment'."""
+    with patch(
+        "recipeboxer.storage.settings_store.get_settings",
+        return_value=_fake_settings("dotenv-key-xyz"),
+    ):
+        assert temp_settings_store.has_api_key() is True
+        assert temp_settings_store.get_key_source() == "environment"
+        assert temp_settings_store.get_api_key() == "dotenv-key-xyz"
+        assert "dotenv-key-xyz" not in str(temp_settings_store.get_public_settings_dict())
+
+
+def test_settings_store_dotenv_key_lowest_precedence(
+    temp_settings_store: SettingsStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Settings file and os.environ both win over the .env fallback."""
+    with patch(
+        "recipeboxer.storage.settings_store.get_settings",
+        return_value=_fake_settings("dotenv-key-xyz"),
+    ):
+        monkeypatch.setenv("GEMINI_API_KEY", "env-key-abc")
+        assert temp_settings_store.get_api_key() == "env-key-abc"
+        monkeypatch.delenv("GEMINI_API_KEY")
+        temp_settings_store._settings.api_key = "file-key-123"
+        assert temp_settings_store.get_api_key() == "file-key-123"
+        assert temp_settings_store.get_key_source() == "settings_file"
+
+
+@pytest.mark.parametrize("bad", [None, "", "   ", "mock-key"])
+def test_settings_store_ignores_unusable_dotenv_key(
+    temp_settings_store: SettingsStore, bad: Any
+) -> None:
+    with patch(
+        "recipeboxer.storage.settings_store.get_settings",
+        return_value=_fake_settings(bad),
+    ):
+        assert temp_settings_store.has_api_key() is False
+        assert temp_settings_store.get_key_source() == "none"
+
+
 def test_get_user_config_dir_environment_override(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Verifies RECIPEBOXER_CONFIG_DIR overrides the default config directory."""
     custom_dir = tmp_path / "custom_config"
