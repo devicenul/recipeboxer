@@ -303,7 +303,7 @@ describe('Milestone 1 Empirical Challenger Adversarial Tests (Frontend)', () => 
   describe('Area 2: SSE Telemetry Stress & Re-render Stability', () => {
     it('survives 100+ rapid parent re-renders without thrashing or recreating EventSource', async () => {
       let eventSourceConstructorCount = 0;
-      (global as any).EventSource = vi.fn((url: string) => {
+      (global as any).EventSource = vi.fn(function (url: string) {
         eventSourceConstructorCount++;
         mockEventSourceInstance = new MockEventSource(url);
         return mockEventSourceInstance;
@@ -373,7 +373,7 @@ describe('Milestone 1 Empirical Challenger Adversarial Tests (Frontend)', () => 
     });
 
     it('routes all event types correctly to active callbacks under high throughput', async () => {
-      (global as any).EventSource = vi.fn((url: string) => {
+      (global as any).EventSource = vi.fn(function (url: string) {
         mockEventSourceInstance = new MockEventSource(url);
         return mockEventSourceInstance;
       });

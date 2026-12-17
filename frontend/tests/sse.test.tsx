@@ -66,7 +66,7 @@ describe('R1: Server-Sent Events (SSE) Live Stream Hook', () => {
   let mockEventSourceInstance: MockEventSource | null = null;
 
   beforeEach(() => {
-    (global as any).EventSource = vi.fn((url: string) => {
+    (global as any).EventSource = vi.fn(function (url: string) {
       mockEventSourceInstance = new MockEventSource(url);
       return mockEventSourceInstance;
     });
@@ -136,7 +136,7 @@ describe('R1: Server-Sent Events (SSE) Live Stream Hook', () => {
 
   it('stabilizes callbacks using ref without reconnecting on inline function changes', async () => {
     let callCount = 0;
-    (global as any).EventSource = vi.fn((url: string) => {
+    (global as any).EventSource = vi.fn(function (url: string) {
       callCount++;
       mockEventSourceInstance = new MockEventSource(url);
       return mockEventSourceInstance;
@@ -181,7 +181,7 @@ describe('R1: Server-Sent Events (SSE) Live Stream Hook', () => {
   it('handles connection error with backoff and error notification', async () => {
     vi.useFakeTimers();
     let callCount = 0;
-    (global as any).EventSource = vi.fn((url: string) => {
+    (global as any).EventSource = vi.fn(function (url: string) {
       callCount++;
       mockEventSourceInstance = new MockEventSource(url);
       return mockEventSourceInstance;
@@ -219,7 +219,7 @@ describe('R1: Server-Sent Events (SSE) Live Stream Hook', () => {
   it('caps repeated reconnection attempts and stops reconnect loop', async () => {
     vi.useFakeTimers();
     let callCount = 0;
-    (global as any).EventSource = vi.fn((url: string) => {
+    (global as any).EventSource = vi.fn(function (url: string) {
       callCount++;
       const instance = new MockEventSource(url);
       if (instance.openTimer) {
@@ -276,7 +276,7 @@ describe('R1: Server-Sent Events (SSE) Live Stream Hook', () => {
   it('falls back to polling /api/pipeline/status when SSE fails repeatedly', async () => {
     vi.useFakeTimers();
     let callCount = 0;
-    (global as any).EventSource = vi.fn((url: string) => {
+    (global as any).EventSource = vi.fn(function (url: string) {
       callCount++;
       mockEventSourceInstance = new MockEventSource(url);
       return mockEventSourceInstance;
@@ -333,7 +333,7 @@ describe('R1: Server-Sent Events (SSE) Live Stream Hook', () => {
   it('evicts stale session when fallback polling receives 404', async () => {
     vi.useFakeTimers();
     let callCount = 0;
-    (global as any).EventSource = vi.fn((url: string) => {
+    (global as any).EventSource = vi.fn(function (url: string) {
       callCount++;
       mockEventSourceInstance = new MockEventSource(url);
       return mockEventSourceInstance;
@@ -377,7 +377,7 @@ describe('R1: Server-Sent Events (SSE) Live Stream Hook', () => {
   it('discards stale fallback polling updates when sessionId changes', async () => {
     vi.useFakeTimers();
     let callCount = 0;
-    (global as any).EventSource = vi.fn((url: string) => {
+    (global as any).EventSource = vi.fn(function (url: string) {
       callCount++;
       mockEventSourceInstance = new MockEventSource(url);
       return mockEventSourceInstance;
@@ -431,7 +431,7 @@ describe('R1: Server-Sent Events (SSE) Live Stream Hook', () => {
 
   it('resets isConnected to false when enabled becomes false', async () => {
     vi.useFakeTimers();
-    (global as any).EventSource = vi.fn((url: string) => {
+    (global as any).EventSource = vi.fn(function (url: string) {
       mockEventSourceInstance = new MockEventSource(url);
       return mockEventSourceInstance;
     });
@@ -462,7 +462,7 @@ describe('R1: Server-Sent Events (SSE) Live Stream Hook', () => {
 
   it('evicts session when fallback polling receives status IDLE with session_id none', async () => {
     vi.useFakeTimers();
-    (global as any).EventSource = vi.fn((url: string) => {
+    (global as any).EventSource = vi.fn(function (url: string) {
       mockEventSourceInstance = new MockEventSource(url);
       return mockEventSourceInstance;
     });
@@ -503,7 +503,7 @@ describe('R1: Server-Sent Events (SSE) Live Stream Hook', () => {
 
   it('evicts session when fallback polling receives status IDLE with session_id empty or missing', async () => {
     vi.useFakeTimers();
-    (global as any).EventSource = vi.fn((url: string) => {
+    (global as any).EventSource = vi.fn(function (url: string) {
       mockEventSourceInstance = new MockEventSource(url);
       return mockEventSourceInstance;
     });
