@@ -21,30 +21,27 @@ echo "[1/5] Checking for Python 3.10+ in PATH..."
 
 PYTHON_BIN=""
 
-# Probe standard python3 and python in PATH first
-for cand in "python3" "python"; do
+# Prefer the default python3/python; if missing or older than 3.10, fall back to
+# versioned interpreters (newest first) so hosts with an old default python3 but
+# a newer python3.1x installed still work.
+PYTHON_CANDIDATES=(
+    "python3"
+    "python"
+    "python3.14"
+    "python3.13"
+    "python3.12"
+    "python3.11"
+    "python3.10"
+)
+
+for cand in "${PYTHON_CANDIDATES[@]}"; do
     if command -v "$cand" >/dev/null 2>&1; then
         if "$cand" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1; then
             PYTHON_BIN="$(command -v "$cand")"
             break
-        else
-            PYTHON_BIN=""
-            break
         fi
     fi
 done
-
-# If neither python3 nor python was found at all in PATH, probe versioned candidates
-if [ -z "$PYTHON_BIN" ] && ! command -v python3 >/dev/null 2>&1 && ! command -v python >/dev/null 2>&1; then
-    for cand in "python3.14" "python3.13" "python3.12" "python3.11" "python3.10"; do
-        if command -v "$cand" >/dev/null 2>&1; then
-            if "$cand" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1; then
-                PYTHON_BIN="$(command -v "$cand")"
-                break
-            fi
-        fi
-    done
-fi
 
 if [ -z "$PYTHON_BIN" ]; then
     echo "ERROR: Python 3.10 or higher is required but not found in PATH." >&2

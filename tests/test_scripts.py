@@ -226,6 +226,53 @@ class TestSetupShPOSIX:
         assert result.returncode != 0, "setup.sh should have failed when Python < 3.10"
         assert "Python 3.10 or higher is required" in (result.stdout + result.stderr)
 
+    def test_setup_sh_falls_back_to_versioned_python_when_default_is_old(self, tmp_path: Path):
+        """Verifies setup.sh picks python3.1x when the default python3/python is below 3.10."""
+        bash_bin = shutil.which("bash")
+        dirname_bin = shutil.which("dirname")
+        if not bash_bin or not dirname_bin:
+            pytest.skip("bash/dirname not available")
+
+        fake_bin_dir = tmp_path / "bin"
+        fake_bin_dir.mkdir()
+
+        old_py = fake_bin_dir / "python3"
+        old_py.write_text("#!/bin/sh\n# Mock Python 3.9: fails every version probe\nexit 1\n")
+        old_py.chmod(old_py.stat().st_mode | stat.S_IXUSR)
+        (fake_bin_dir / "python").symlink_to(old_py)
+
+        new_py = fake_bin_dir / "python3.12"
+        new_py.write_text(
+            "#!/bin/sh\n"
+            "# Mock Python 3.12: passes the version probe, refuses to build a venv\n"
+            "if [ \"$1\" = \"-c\" ]; then echo '3.12.0'; exit 0; fi\n"
+            "exit 1\n"
+        )
+        new_py.chmod(new_py.stat().st_mode | stat.S_IXUSR)
+        (fake_bin_dir / "dirname").symlink_to(dirname_bin)
+
+        # Run a copy of setup.sh from an empty project dir so no real .venv is reused.
+        project_dir = tmp_path / "proj"
+        project_dir.mkdir()
+        setup_copy = project_dir / "setup.sh"
+        shutil.copy2(SETUP_SH, setup_copy)
+
+        env = {k: v for k, v in os.environ.items() if k not in ("VIRTUAL_ENV", "PYTHONHOME", "PYTHONPATH")}
+        env["PATH"] = str(fake_bin_dir)
+        env["HOME"] = str(tmp_path / "home")
+
+        result = subprocess.run(
+            [bash_bin, str(setup_copy)],
+            cwd=str(project_dir),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        output = result.stdout + result.stderr
+        assert "Python 3.10 or higher is required" not in output
+        assert f"Found compatible Python: {new_py}" in output
+
 
 # ============================================================================
 # 2. POSIX RUN SCRIPT TESTS (run.sh)
