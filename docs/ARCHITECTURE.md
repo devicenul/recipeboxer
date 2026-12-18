@@ -31,17 +31,17 @@ flowchart TD
         LinkModel --> DomainGuard["Domain Support Guard & Triage\n(OOD, link gates, is_likely_reject -> LIKELY_REJECT)\nrecipeboxer/correlation/guards.py"]
         DomainGuard --> PathCover["Global Optimization (Path Cover)\n(Hungarian matching on -log p + completeness prior)\nrecipeboxer/correlation/optimizer.py"]
         PathCover --> OrphanRescue["Orphan Rescue\n(Bounded pass for unclaimed title-less cards)\nrecipeboxer/correlation/engine.py"]
-        OrphanRescue --> HITL{"HITL Review Barrier\n(p < review_threshold, conflict, degraded)\nrecipeboxer/agent/orchestrator.py"}
+        OrphanRescue --> HITL{"HITL Review Barrier\n(Web UI or headless auto_approve:\nLIKELY_REJECT skip + Multi-Recipe Auto-Split)\nrecipeboxer/agent/orchestrator.py"}
     end
 
-    subgraph Extraction["3. Extraction Pipeline & Confidence"]
+    subgraph Extraction["3. Extraction Pipeline & Confidence (Batch-Capable)"]
         HITL -- "Approved Sequences / CardRegions" --> FacePrep["Prepare Faces\n(BBox Crop, Deskew, CLAHE, 1600px cap)\nrecipeboxer/extraction/image_prep.py"]
-        FacePrep --> Transcribe["Pass 1: Verbatim Transcription\n(Or reuse clean upfront transcript)\nrecipeboxer/extraction/transcribe.py"]
-        Transcribe --> Structure["Pass 2: Structure Schema v2\n(Sections, ingredients, steps, timings)\nrecipeboxer/extraction/structure.py"]
+        FacePrep --> Transcribe["Pass 1: Verbatim Transcription\n(Reuse upfront OCR >= 0.80 or run_batch)\nrecipeboxer/extraction/transcribe.py"]
+        Transcribe --> Structure["Pass 2: Structure Schema v2\n(Sections, ingredients, steps; batchable)\nrecipeboxer/extraction/structure.py"]
         Structure --> Repair["Validate & Repair Loop\n(Pydantic validation, max 2 retries)\nrecipeboxer/extraction/repair.py"]
         Repair --> Ground["Pass 3: Grounding Verifier\n(Fuzzy CER match vs transcript & OCR)\nrecipeboxer/extraction/grounding.py"]
         Ground --> Normalize["Deterministic Normalizers\n(Fractions, archaic units, noise)\nrecipeboxer/extraction/normalize.py"]
-        Normalize --> Consistency["Pass 4: Self-Consistency (Optional)\n(Second independent read if flagged)\nrecipeboxer/extraction/consistency.py"]
+        Normalize --> Consistency["Pass 4: Self-Consistency (Optional, Batchable)\n(Second independent read if flagged)\nrecipeboxer/extraction/consistency.py"]
         Consistency --> RecipeConf["Recipe Confidence Model\n(Fitted P(grouped AND extracted correctly) or null)\nrecipeboxer/correlation/linkmodel.py"]
     end
 
@@ -103,7 +103,7 @@ To ensure reliable operation under API rate limits and network degradation witho
 ### 2.3 Usage Accounting & `CostLedger` (`recipeboxer/ai/cost.py`)
 
 - **`PriceTable`**: Loaded from package data [`recipeboxer/data/pricing.toml`](../../../../../../storage/emulated/10/AntiGravity/Workspaces/recipeboxer/recipeboxer/data/pricing.toml) (or custom override via settings). Contains verified Standard (non-batch) paid-tier rates per million tokens (MTok) for input, output, and reasoning/thinking tokens. Unpriced models trigger a strict warning and are treated as unpriced (`cost = None`), never silently zero.
-- **`CostLedger`**: Tracks token usage (`input_tokens`, `output_tokens`, `thinking_tokens`), execution latency, and accumulated USD cost per pipeline stage and model.
+- **`CostLedger`**: Tracks token usage (`input_tokens`, `output_tokens`, `thinking_tokens`), `is_batch` execution mode, execution latency, and accumulated USD cost (applying 0.5× batch pricing for batch calls) per pipeline stage and model.
 - **Pre-Run Estimation**: `estimate_run_cost(n_cards, profile, prices)` calculates low, expected, and high spending bounds based on card count and stage-specific multipliers before invoking the model.
 
 ### 2.3 `BudgetGuard` & Spend Ceiling Protection

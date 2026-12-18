@@ -42,10 +42,10 @@ RecipeBoxer is structured as a decoupled, multi-stage pipeline designed for phys
 |  [ Stage 5 ]                                                [ Stage 6 ]                       |
 |  RECIPE EXTRACTION                                          CURATION & EXPORTERS (9 Formats)  |
 |  • Antigravity Skills (Cursive, Clippings)                  • Export Curation (5 Presets,     |
-|  • Dynamic Thinking Budget Allocation (0-4096 tokens)         Drag-and-Drop Reordering)       |
-|  • RecipeSchema (Ingredients, Steps, Times, Yield, Tags)    • Section Dividers & Styled TOCs  |
-|  • Baseline & New Extraction Unification                    • Plan To Eat CSV / Schema.org    |
-|                                                             • Google Docs, DOCX, PDF, MD, etc.|
+|  • Calibrated Thinking Budgets + Clean Transcript Reuse       Drag-and-Drop Reordering)       |
+|  • Batch Mode (`run_batch`: Transcribe/Struct/Consistency)  • Section Dividers & Styled TOCs  |
+|  • RecipeSchema (Ingredients, Steps, Times, Yield, Tags)    • Plan To Eat CSV / Schema.org    |
+|  • Headless `auto_approve` Skip Reject & Page Auto-Split    • Google Docs, DOCX, PDF, MD, etc.|
 |                                                                                               |
 |  +─────────────────────────────────────────────────────────────────────────────────────────+  |
 |  |             Persistence Layer (SQLite WAL Mode + RLock + .recipeboxer Archives)         |  |
@@ -137,16 +137,17 @@ The execution runtime is managed by the Google Antigravity Agent pattern in `rec
 - The pipeline transitions to `HITL_PENDING` and calls `await session.pause_for_hitl()`.
 - The background task pauses at an `asyncio.Event` barrier without holding locks or consuming CPU cycles.
 - Telemetry broadcasts `hitl_ready` over Server-Sent Events.
-- Operators review pairings in the React SPA (with the 6-step interactive onboarding tutorial guiding first-time users). Submitting approvals via `POST /api/hitl/approve` unblocks `approval_event` and resumes execution.
+- Operators review pairings in the React SPA (with the 6-step interactive onboarding tutorial guiding first-time users). Submitting approvals via `POST /api/hitl/approve` unblocks `approval_event` and resumes execution. In headless `--auto-approve` runs, `build_auto_approvals()` automatically routes `LIKELY_REJECT`/`REJECT` cards to `unassigned_image_ids` and materializes validated `proposed_regions` / `visible_titles` for multi-recipe pages (`contains_multiple_recipes`) with `target_recipe_label` focus.
 
 #### Stage 5: Structured Recipe Extraction & Antigravity Skills (`PipelineState.EXTRACTING`)
-- Iterates over approved card pairings and standalone cards.
+- Iterates over approved card pairings, auto-split `CardRegion` crops, and standalone cards (or executes `ExtractionPipeline.run_batch()` for `TRANSCRIBE`, `STRUCTURE`, and flagged `CONSISTENCY` with partial-error realtime fallback when `--batch` is enabled).
+- Reuses clean upfront `full_transcript`s from Stage 2 (`ocr_confidence >= 0.80` without `[illegible]` markers) when eligible to avoid redundant transcription calls.
 - **Antigravity Domain Skills** (`recipeboxer/agent/skills/`):
   - `vintage-handwriting-ocr`: Paleography prompts and normalization for archaic culinary units ("oleo", "saleratus", "butter size of an egg", "gills", "pecks", "drams") and fractions (`1/8`, `1/4`, `1/2`, `3/4`).
   - `print-clipping-extractor`: Multi-column newsprint reading order parsing and promotional noise filtering (`filter_advertisement_noise`).
-- **Dynamic Thinking Budget Allocation** (`recipeboxer/extraction/extractor.py`):
-  - `compute_adaptive_thinking_budget`: Automatically allocates 0 reasoning tokens for clean typed cards, and 2,048–4,096 tokens for degraded cursive, faded pencil, and complex clippings.
-- `GeminiRecipeExtractor` transcribes multimodal card images into structured `RecipeSchema`.
+- **Calibrated Per-Stage Thinking Budgets** (`recipeboxer/config.py` `PROFILE_PARAMS`, `LOW_BUDGET = 0`):
+  - Allocates per-stage thinking budgets across `economy`/`balanced`/`best` (e.g. `0` for `STRUCTURE`/`GROUNDING` in `balanced`, adaptive `-1` for `TRANSCRIBE`, up to `2048` in `best`).
+- `GeminiRecipeExtractor` / `ExtractionPipeline` transcribes multimodal card images into structured `RecipeSchema`.
 
 #### Stage 6: Multi-Format Archival Export (`PipelineState.EXPORTING` $\rightarrow$ `PipelineState.COMPLETED`)
 - Serializes extracted recipes to configured formats via `recipeboxer/exporter/`:
@@ -494,9 +495,9 @@ RecipeBoxer includes a comprehensive evaluation and continuous regression harnes
 
 ## 5. Summary of System Statistics & Testing Verification
  
-- **Full-Stack Test Coverage**: **1,788 tests passing (100% pass rate)**
-  - **1,530 backend Pytest unit, boundary, integration, E2E, and adversarial stress tests** (including 5-tier testing pyramid and challenger suites).
-  - **258 frontend Vitest component and workflow tests** across 23 test suites.
+- **Full-Stack Test Coverage**: **2,986 tests passing** *(at Phase 2 release baseline)*
+  - **2,578 backend Pytest tests passing** (8 conditional live/vault skips) across unit, boundary, integration, E2E, anti-cheat, and adversarial stress suites.
+  - **408 frontend Vitest component and workflow tests** across 35 test files.
 - **Supported Export Formats**: 9 Formats (Plan To Eat CSV, Schema.org JSON-LD, Google Docs, DOCX, PDF, Obsidian MD, Cooklang, Paprika, Raw JSON).
 - **Supported Source Providers**: 4 Providers (Local Directory/Uploads, Google Photos API, Google Drive, S3/GCS Object Storage).
 - **Embedded Static Bundle**: Compiled directly into `recipeboxer/api/static/` for zero-dependency standalone execution.

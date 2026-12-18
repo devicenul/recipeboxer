@@ -52,13 +52,13 @@ RecipeBoxer provides three pre-configured **Quality Profiles** balancing speed, 
 | Profile | Target Modalities | Models Used | Thinking Budget | Grounding & Checks | Estimated Cost / Card |
 |---|---|---|:---:|:---:|:---:|
 | **Economy** | Clear typewriting, magazine clippings, printed cards | `gemini-3.5-flash-lite` for fingerprinting & grouping; `gemini-4-hydrogen` for extraction | Off (0 tokens) | Off | **~\$0.005 – \$0.015** |
-| **Balanced**<br>*(Default)* | General collections, mixed handwriting, aged index cards | `gemini-4-hydrogen` across all stages (`gemini-4-neon` judge) | Adaptive (-1)<br>*(Engaged on cursive & damaged cards)* | Full grounding enabled | **~\$0.02 – \$0.06** |
+| **Balanced**<br>*(Default)* | General collections, mixed handwriting, aged index cards | `gemini-4-hydrogen` across all stages (`gemini-4-neon` judge) | Per-stage calibrated budgets<br>*(0 on structuring/grounding; adaptive on transcription)* | Full grounding enabled | **~\$0.02 – \$0.06** |
 | **Best** | Difficult or faded cursive, damaged cards, multi-generational heirlooms | `gemini-4-hydrogen` fingerprinting; **`gemini-4-neon`** (Pro tier) for set verification, transcription, structuring, and repair | Extended (2,048 tokens) | Full grounding + secondary self-consistency | **~\$0.10 – \$0.25** |
 
-*(Note: Costs above are approximate estimates calculated from Standard paid-tier token rates in `recipeboxer/data/pricing.toml`. Actual cost depends on image resolution, card text density, and retry rounds. Enabling **Background Batch Mode** (`--batch`) applies a **50% Gemini Batch API discount** on batch-enabled stages (`FINGERPRINT` and `SET_VERIFY`).)*
+*(Note: Costs above are approximate estimates calculated from Standard paid-tier token rates in `recipeboxer/data/pricing.toml`. Actual cost depends on image resolution, card text density, and retry rounds. Enabling **Background Batch Mode** (`--batch`) applies a **50% Gemini Batch API discount** on batch-enabled stages (`FINGERPRINT`, `SET_VERIFY`, `TRANSCRIBE`, `STRUCTURE`, and flagged `CONSISTENCY`).)*
 
 ### Scan Order & Background Batch Options (Ingestion)
-- **Background Batch Mode (`--batch` / "Save 50%" toggle)**: Submits independent Stage 2 & Stage 3 jobs via the Gemini Batch API for a **50% cost reduction** with asynchronous background turnaround (recommended for large boxes or headless CLI runs).
+- **Background Batch Mode (`--batch` / "Save 50%" toggle)**: Submits independent Stage 2 (`FINGERPRINT`), Stage 3 (`SET_VERIFY`), and Stage 5 (`TRANSCRIBE`, `STRUCTURE`, flagged `CONSISTENCY`) jobs via the Gemini Batch API for a **50% cost reduction** with asynchronous background turnaround (recommended for large boxes or headless CLI runs).
 - **Scan Order Mode**: Defaults to `Unordered` (safe for mixed/shuffled folders). For ordered camera rolls or duplex scanners, select `Sequential (Front → Back)`, `Split Stack (All Fronts, then Backs)`, or `Split Stack Reversed (Flip Stack)` in the Ingestion configuration panel.
 
 ### When to Use Which Profile

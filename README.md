@@ -92,7 +92,7 @@ If you are digitizing a large box and don't need instant card-by-card streaming,
   recipeboxer analyze --input ./my-cards --out ./results.json --batch
   ```
 
-Background Batch Mode routes batchable pipeline stages through the Gemini Batch API for a **50% API cost discount** in exchange for asynchronous turnaround.
+Background Batch Mode routes Stage 2 (`FINGERPRINT`), Stage 3 (`SET_VERIFY`), and Stage 5 (`TRANSCRIBE`, `STRUCTURE`, flagged `CONSISTENCY`) calls through the Gemini Batch API for a **50% API cost discount** in exchange for asynchronous turnaround.
 
 ### Common CLI & Configuration Options
 
@@ -123,7 +123,7 @@ Under the hood, RecipeBoxer is a FastAPI + SQLite (WAL) backend paired with a Re
 
 1. **Ingestion & Visual Fingerprinting**: Hashes incoming image bytes (SHA-256) to skip previously processed cards, extracts pixel-level substrate cues (CIELAB paper color, ruling lines, ink characteristics, mirrored stain bleed-through), and runs upfront visual fingerprinting and OCR.
 2. **Grouping & Correlation**: Real recipe boxes often use identical index stock across dozens of cards, so raw visual similarity isn't enough. RecipeBoxer weights physical features relative to the whole deck (`DeckBackground` likelihood ratios), scores text and ingredient continuity across card boundaries, verifies candidate sets with bounded LLM calls (`SetVerifier`), and solves a global path cover to propose single cards, multi-part sequences, multi-recipe page splits, and non-recipe distractors.
-3. **HITL Review & Structured Extraction**: The pipeline pauses cooperatively (`asyncio.Event`, no thread locks held) for review in the web UI (or `--auto-approve` in headless runs). Approved sequences proceed through verbatim transcription, Schema v2 structuring, Pydantic validation/repair, and fuzzy grounding checks against the transcript—flagging uncertain words or illegible regions rather than inventing text.
+3. **HITL Review & Structured Extraction**: The pipeline pauses cooperatively (`asyncio.Event`, no thread locks held) for review in the web UI (or `--auto-approve` in headless runs, which automatically skips `LIKELY_REJECT` non-recipes and auto-splits multi-recipe pages via `proposed_regions`). Approved sequences proceed through verbatim transcription (or clean upfront transcript reuse), Schema v2 structuring, Pydantic validation/repair, and fuzzy grounding checks against the transcript—flagging uncertain words or illegible regions rather than inventing text.
 4. **Export & Packaging**: Serializes verified recipes and cropped/linked scan images across 9 culinary and archival formats or into a `.recipeboxer` archive.
 
 ### Model Defaults & Quality Profiles

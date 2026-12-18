@@ -12,7 +12,7 @@ The platform combines:
 1. **Multi-Modal Visual Fingerprinting & Upfront OCR**: Physical substrate analysis (CIELAB color, ruling patterns, card stock, ink medium, `ink_density` blank detection, stain bleed-through) plus full-face `full_transcript`, `content_category`, and `contains_multiple_recipes` flagging using Gemini 4 Hydrogen (`gemini-4-hydrogen`, or `gemini-3.5-flash-lite` in `economy`).
 2. **Open-Ended N-Part Sequence Correlation**: Fast physical heuristic screening ($\Delta E$ color distance, EXIF-only `capture_gap`, `ScanOrderMode` neighbor guarantees, ruling, horizontally mirrored stain bleed-through) followed by full-text `content_xref` / `step_continuity`, two-tier text-first `SetVerifier` with multimodal escalation, `is_likely_reject()` gating (`LIKELY_REJECT`), and maximal DAG `path_cover` chaining ($N \ge 1$).
 3. **Asynchronous HITL Review Pipeline**: A non-blocking cooperative async barrier where ambiguous card sequences pause for human verification, side-by-side zoomable `CandidateCompareModal`, default-filtered candidate selection with auto-detach, `MultiRecipeSplitModal` (`CardRegion` cropping), sequence reordering ("Part 1 ... N"), or `LIKELY_REJECT` triage.
-4. **Structured Recipe Transcription & Batch API**: Multimodal transcription (reusing clean upfront transcripts when eligible) into validated Pydantic `RecipeSchema` objects, plus opt-in `GeminiBatchRunner` (`--batch`) for a 50% discount on Stage 2/3 batch calls.
+4. **Structured Recipe Transcription & Batch API**: Multimodal transcription (reusing clean upfront transcripts with `ocr_confidence >= 0.80` when eligible) into validated Pydantic `RecipeSchema` objects, headless `--auto-approve` triage (`LIKELY_REJECT` skip + multi-recipe `build_auto_approvals` auto-split), plus opt-in `GeminiBatchRunner` (`--batch`) for a 50% discount on Stage 2/3/5 batch calls (`FINGERPRINT`, `SET_VERIFY`, `TRANSCRIBE`, `STRUCTURE`, and flagged `CONSISTENCY`), tracked per call via `is_batch` in `ledger.json`.
 5. **Multi-Format Exporters**: 9 formats (Plan To Eat RFC 4180 CSV, Schema.org JSON-LD, Heirloom DOCX, Printable PDF with XObject deduplication, Google Docs, Obsidian Markdown with `source_regions` + shared wikilinks, Cooklang, Paprika, Raw JSON) with cropped multi-recipe regions and `.recipeboxer` project archives.
 6. **Embedded React 18+ TypeScript SPA**: A modern single-page application built on demand (`setup.*`/`build.*`, gitignored `recipeboxer/api/static/`) with Vite and Tailwind CSS, featuring real-time Server-Sent Events (SSE), split-screen recipe editing, and static distribution directly inside FastAPI.
 
@@ -41,7 +41,7 @@ The platform combines:
 ├── setup.sh / setup.ps1 / .bat # Cross-platform environment bootstrap scripts
 ├── run.sh / run.ps1 / .bat     # Cross-platform application launch scripts
 ├── build.sh / build.ps1        # Cross-platform production build and packaging scripts
-├── test.sh / test.ps1          # Cross-platform automated test runners (1,130+ Python tests)
+├── test.sh / test.ps1          # Cross-platform automated test runners (2,570+ Python tests)
 ├── README.md                   # User-facing project overview and quick start
 ├── ROADMAP.md                  # Pointer redirecting to docs/ROADMAP.md
 ├── SCRIPTS.md                  # Comprehensive script usage and troubleshooting guide
@@ -76,8 +76,8 @@ The platform combines:
 │   │   ├── hooks/              # Custom hooks (useSSE, useKeyboard, useImageViewer, etc.)
 │   │   ├── utils/              # API fetch client and client-side formatters/exporters
 │   │   └── types/              # TypeScript interfaces mirroring backend domain models
-│   └── tests/                  # Vitest frontend unit and component test suites (102 tests)
-└── tests/                      # Python pytest test suites (1,130 tests across 29 modules)
+│   └── tests/                  # Vitest frontend unit and component test suites (408 tests across 35 files)
+└── tests/                      # Python pytest test suites (2,570+ tests)
     ├── conftest.py             # Test harness, fixtures, mock Gemini client, synthetic decks
     ├── test_e2e_4tier_suite.py # 165 comprehensive tests covering all 15 project features
     ├── test_tier5_adversarial_coverage.py # Adversarial stress, concurrency, and fuzzing tests
