@@ -404,3 +404,159 @@ def test_cli_help_exits_zero() -> None:
     with pytest.raises(SystemExit) as exc_info:
         studio_cli.main(["--help"])
     assert exc_info.value.code == 0
+
+
+def test_inline_structured_gt_editor_updates_vault_cleanly(tmp_path: Path, patched_vault: None) -> None:
+    repo = tmp_path / "repo"
+    _seed_fake_t3_repo(repo)
+    fb = tmp_path / "external_fb"
+    app = create_app(repo_root=repo, feedback_dir=fb)
+    client = TestClient(app)
+
+    upd = client.post(
+        "/api/spotcheck/update-structured",
+        json={
+            "tier": "T3",
+            "deck_id": "d01",
+            "recipe_id": "r002",
+            "structured_status": "verified",
+            "structured": {
+                "title": "Golden Corn Fritters",
+                "yield": "12 fritters",
+                "source_note": "Aunt Mae, 1941",
+                "ingredients": [
+                    {"raw": "2 cups corn", "quantity": "2", "unit": "cups", "item": "corn", "section": None},
+                    {
+                        "raw": "1 tsp salt",
+                        "quantity": "1",
+                        "unit": "tsp",
+                        "item": "salt",
+                        "section": None,
+                        "note": "from directions",
+                    },
+                ],
+                "directions": ["Mix corn and salt.", "Fry in butter until crisp."],
+                "notes": ["Best served warm."],
+            },
+        },
+    )
+    assert upd.status_code == 200
+    body = upd.json()
+    assert body["saved"] is True
+    assert body["structured_status"] == "verified"
+
+    vault_doc = json.loads((repo / "evals" / "vault" / "t3.gt.enc").read_text(encoding="utf-8"))
+    by_id = {r["recipe_id"]: r for r in vault_doc["decks"][0]["recipes"]}
+    r2 = by_id["r002"]
+    assert r2["structured_status"] == "verified"
+    assert r2["structured"]["title"] == "Golden Corn Fritters"
+    assert r2["structured"]["yield"] == "12 fritters"
+    assert len(r2["structured"]["ingredients"]) == 2
+    assert r2["structured"]["ingredients"][1]["note"] == "from directions"
+
+
+def test_final_output_review_compare_filters_and_feedback_persistence(tmp_path: Path, patched_vault: None) -> None:
+    repo = tmp_path / "repo"
+    _seed_fake_t3_repo(repo)
+    fb = tmp_path / "external_fb"
+
+    run_dir = repo / "evals" / "reports" / "test_phase3_run"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    outputs_payload = {
+        "schema": "rb-eval/1",
+        "run_id": "run_test_01",
+        "tier": "T3",
+        "status": "ok",
+        "decks": [
+            {
+                "deck_id": "d01",
+                "status": "ok",
+                "recipes": [
+                    {
+                        "pred_id": "p_honey",
+                        "image_ids": ["aaa111.jpg", "bbb222.jpg"],
+                        "confidence": 0.91,
+                        "recipe": {
+                            "title": "Honey Cake",
+                            "sections": [
+                                {
+                                    "name": None,
+                                    "ingredients": [
+                                        {
+                                            "original_text": "1 cup honey",
+                                            "quantity": "1",
+                                            "unit": "cup",
+                                            "item": "honey",
+                                            "normalized_text": "1 cup honey",
+                                            "normalized_quantity": 1.0,
+                                            "normalized_unit": "cup",
+                                        }
+                                    ],
+                                    "steps": [{"original_text": "Bake 45 min at 350F."}],
+                                }
+                            ],
+                            "warnings": [],
+                            "notes": [],
+                        },
+                    },
+                    {
+                        "pred_id": "p_extra",
+                        "image_ids": ["ccc333.jpg"],
+                        "confidence": 0.44,
+                        "recipe": {
+                            "title": "Mystery Jam",
+                            "sections": [
+                                {
+                                    "name": None,
+                                    "ingredients": [{"original_text": "2 lb plums"}],
+                                    "steps": [{"original_text": "Simmer 1 hour."}],
+                                }
+                            ],
+                            "warnings": [{"code": "MODEL_DISAGREEMENT", "message": "Check plums"}],
+                            "notes": [],
+                        },
+                    },
+                ],
+            }
+        ],
+    }
+    (run_dir / "outputs.json").write_text(json.dumps(outputs_payload), encoding="utf-8")
+
+    app = create_app(repo_root=repo, feedback_dir=fb)
+    client = TestClient(app)
+
+    # Path traversal blocked
+    assert client.get("/api/outputs/compare?run=..%2F..%2Fetc").status_code == 400
+
+    runs = client.get("/api/outputs/runs").json()
+    assert len(runs["runs"]) == 1
+    assert runs["runs"][0]["run"] == "test_phase3_run"
+
+    cmp_all = client.get("/api/outputs/compare?run=test_phase3_run&deck_id=d01&filter_mode=all").json()
+    assert cmp_all["counts"]["matched"] == 1
+    assert cmp_all["counts"]["unmatched"] == 1
+    assert cmp_all["counts"]["omitted"] == 1
+
+    cmp_unmatched = client.get("/api/outputs/compare?run=test_phase3_run&deck_id=d01&filter_mode=unmatched").json()
+    assert len(cmp_unmatched["items"]) == 1
+    assert cmp_unmatched["items"][0]["pred"]["pred_id"] == "p_extra"
+
+    # Save an output review note strictly outside repo_root
+    matched_item = next(i for i in cmp_all["items"] if i["match_status"] == "matched")
+    rev_res = client.post(
+        "/api/outputs/review",
+        json={
+            "run": "test_phase3_run",
+            "tier": "T3",
+            "deck_id": "d01",
+            "item_key": matched_item["item_key"],
+            "verdict": "Needs_Work",
+            "tags": ["ditto_issue"],
+            "notes": "Verify honey cake unit expansion",
+        },
+    )
+    assert rev_res.status_code == 200
+    assert not any(repo.rglob("*output__*reviews.json"))
+    md_out = client.get("/api/outputs/export?run=test_phase3_run&tier=T3&deck_id=d01").text
+    assert "ditto_issue" in md_out
+    assert "Verify honey cake unit expansion" in md_out

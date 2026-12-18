@@ -10,6 +10,17 @@ const state = {
     items: [],
     counts: null,
     selectedIndex: 0,
+    editing: false,
+  },
+  outputs: {
+    runs: [],
+    run: "",
+    deckId: "d01",
+    filterMode: "all",
+    items: [],
+    counts: null,
+    selectedIndex: 0,
+    tier: "T3",
   },
   builder: {
     sessions: [],
@@ -129,21 +140,26 @@ function confirmAction(title, description) {
 // ---------------------------------------------------------------------------
 function switchTab(tabName) {
   state.tab = tabName;
-  const scBtn = document.getElementById("tab-spotcheck");
-  const bBtn = document.getElementById("tab-builder");
-  const scPanel = document.getElementById("panel-spotcheck");
-  const bPanel = document.getElementById("panel-builder");
+  const tabs = [
+    ["spotcheck", "tab-spotcheck", "panel-spotcheck"],
+    ["outputs", "tab-outputs", "panel-outputs"],
+    ["builder", "tab-builder", "panel-builder"],
+  ];
+  for (const [name, btnId, panelId] of tabs) {
+    const active = tabName === name;
+    const btn = document.getElementById(btnId);
+    const panel = document.getElementById(panelId);
+    if (btn) {
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", String(active));
+    }
+    if (panel) panel.hidden = !active;
+  }
 
-  const isSc = tabName === "spotcheck";
-  scBtn.classList.toggle("active", isSc);
-  bBtn.classList.toggle("active", !isSc);
-  scBtn.setAttribute("aria-selected", String(isSc));
-  bBtn.setAttribute("aria-selected", String(!isSc));
-  scPanel.hidden = !isSc;
-  bPanel.hidden = isSc;
-
-  if (!isSc && !state.builder.draft) {
+  if (tabName === "builder" && !state.builder.draft) {
     loadBuilderSessions();
+  } else if (tabName === "outputs" && !state.outputs.runs.length) {
+    loadOutputRuns();
   }
 }
 
@@ -283,6 +299,7 @@ function renderSpotcheck() {
 }
 
 function renderSelectedSpotcheckItem(item) {
+  closeGtEditor();
   const { tier, deckId } = state.spotcheck;
   const st = item.structured || {};
   const title = st.title || item.draft_hint || "Untitled Recipe";
@@ -510,6 +527,484 @@ async function applyVerdictsToVault() {
     );
   } catch (err) {
     setStatus(`Vault update failed: ${err.message}`, true);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Inline Structured GT Editor (Spot-Check Tab)
+// ---------------------------------------------------------------------------
+function addEditorIngRow(ing = {}) {
+  const tbody = document.getElementById("sc-ed-ings-body");
+  const rawIn = el("input", { type: "text", value: ing.raw || "", placeholder: "1 cup sugar" });
+  const qtyIn = el("input", { type: "text", value: ing.quantity || "", placeholder: "1" });
+  const unitIn = el("input", { type: "text", value: ing.unit || "", placeholder: "cup" });
+  const itemIn = el("input", { type: "text", value: ing.item || "", placeholder: "sugar" });
+  const secIn = el("input", { type: "text", value: ing.section || "", placeholder: "" });
+  const noteIn = el("input", { type: "text", value: ing.note || "", placeholder: "optional note" });
+  const rmBtn = el("button", { type: "button", className: "btn btn-sm btn-secondary", textContent: "×", "aria-label": "Remove ingredient" });
+  const tr = el("tr", {}, [
+    el("td", {}, [rawIn]),
+    el("td", {}, [qtyIn]),
+    el("td", {}, [unitIn]),
+    el("td", {}, [itemIn]),
+    el("td", {}, [secIn]),
+    el("td", {}, [noteIn]),
+    el("td", {}, [rmBtn]),
+  ]);
+  rmBtn.addEventListener("click", () => tr.remove());
+  tbody.appendChild(tr);
+}
+
+function openGtEditor() {
+  const item = state.spotcheck.items[state.spotcheck.selectedIndex];
+  if (!item) return;
+  const st = item.structured || {};
+  state.spotcheck.editing = true;
+  document.getElementById("sc-gt-readonly").hidden = true;
+  document.getElementById("sc-gt-editor").hidden = false;
+  document.getElementById("sc-edit-gt-btn").textContent = "Editing GT...";
+
+  document.getElementById("sc-ed-title").value = st.title || "";
+  document.getElementById("sc-ed-yield").value = st.yield || "";
+  document.getElementById("sc-ed-source").value = st.source_note || "";
+  const statusSel = document.getElementById("sc-ed-status");
+  statusSel.value = item.structured_status === "needs_edits" ? "verified" : (item.structured_status === "pending_draft" ? "verified" : (item.structured_status || "verified"));
+  if (!["verified", "drafted_unreviewed", "needs_edits"].includes(statusSel.value)) {
+    statusSel.value = "verified";
+  }
+
+  const tbody = document.getElementById("sc-ed-ings-body");
+  tbody.replaceChildren();
+  const ings = st.ingredients || [];
+  if (ings.length) {
+    ings.forEach((ing) => addEditorIngRow(ing));
+  } else {
+    addEditorIngRow({});
+  }
+  document.getElementById("sc-ed-dirs").value = (st.directions || []).join("\n");
+  document.getElementById("sc-ed-notes").value = (st.notes || []).join("\n");
+}
+
+function closeGtEditor() {
+  state.spotcheck.editing = false;
+  const ro = document.getElementById("sc-gt-readonly");
+  const ed = document.getElementById("sc-gt-editor");
+  const btn = document.getElementById("sc-edit-gt-btn");
+  if (ro) ro.hidden = false;
+  if (ed) ed.hidden = true;
+  if (btn) btn.textContent = "Edit Structured GT";
+}
+
+async function submitGtEditor() {
+  const item = state.spotcheck.items[state.spotcheck.selectedIndex];
+  if (!item) return;
+  const { tier, deckId } = state.spotcheck;
+
+  const ingRows = [];
+  for (const tr of document.querySelectorAll("#sc-ed-ings-body tr")) {
+    const inputs = tr.querySelectorAll("input");
+    if (inputs.length < 6) continue;
+    const raw = inputs[0].value.trim();
+    const quantity = inputs[1].value.trim() || null;
+    const unit = inputs[2].value.trim() || null;
+    const itemName = inputs[3].value.trim();
+    const section = inputs[4].value.trim() || null;
+    const note = inputs[5].value.trim() || null;
+    if (!raw && !itemName) continue;
+    ingRows.push({ raw: raw || itemName, quantity, unit, item: itemName || raw, section, note });
+  }
+
+  const dirs = document.getElementById("sc-ed-dirs").value.split("\n").map((s) => s.trim()).filter(Boolean);
+  const notes = document.getElementById("sc-ed-notes").value.split("\n").map((s) => s.trim()).filter(Boolean);
+  const statusVal = document.getElementById("sc-ed-status").value;
+
+  const payload = {
+    tier,
+    deck_id: deckId,
+    recipe_id: item.recipe_id,
+    structured_status: statusVal,
+    structured: {
+      title: document.getElementById("sc-ed-title").value.trim(),
+      yield: document.getElementById("sc-ed-yield").value.trim() || null,
+      source_note: document.getElementById("sc-ed-source").value.trim() || null,
+      ingredients: ingRows,
+      directions: dirs,
+      notes,
+    },
+  };
+
+  try {
+    const res = await apiJson("/api/spotcheck/update-structured", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    item.structured = res.structured;
+    item.structured_status = res.structured_status;
+    closeGtEditor();
+    renderSpotcheck();
+    setStatus(`Updated structured GT for ${item.recipe_id} in ${res.vault_file}`);
+  } catch (err) {
+    setStatus(`GT save failed: ${err.message}`, true);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Final Output Review (Pipeline vs. GT Tab)
+// ---------------------------------------------------------------------------
+async function loadOutputRuns() {
+  try {
+    const data = await apiJson("/api/outputs/runs");
+    state.outputs.runs = data.runs || [];
+    const runSel = document.getElementById("out-run");
+    runSel.replaceChildren();
+    if (!state.outputs.runs.length) {
+      document.getElementById("out-empty-state").hidden = false;
+      document.getElementById("out-detail-pane").hidden = true;
+      return;
+    }
+    for (const r of state.outputs.runs) {
+      runSel.appendChild(
+        el("option", {
+          value: r.run,
+          textContent: `${r.run} (${r.tier}, ${r.decks.length} deck)`,
+        })
+      );
+    }
+    const chosen = state.outputs.runs[0];
+    state.outputs.run = chosen.run;
+    state.outputs.tier = chosen.tier;
+    runSel.value = chosen.run;
+    populateOutputDeckOptions(chosen);
+    await loadOutputCompare();
+  } catch (err) {
+    setStatus(`Error loading eval runs: ${err.message}`, true);
+  }
+}
+
+function populateOutputDeckOptions(runEntry) {
+  const deckSel = document.getElementById("out-deck");
+  deckSel.replaceChildren();
+  const decks = (runEntry && runEntry.decks) || [];
+  for (const d of decks) {
+    deckSel.appendChild(
+      el("option", { value: d.deck_id, textContent: `${d.deck_id} (${d.n_recipes} predicted)` })
+    );
+  }
+  if (decks.length > 0) {
+    state.outputs.deckId = decks[0].deck_id;
+    deckSel.value = decks[0].deck_id;
+  }
+}
+
+async function loadOutputCompare(keepKey = null) {
+  if (!state.outputs.run) return;
+  try {
+    const params = new URLSearchParams({
+      run: state.outputs.run,
+      deck_id: state.outputs.deckId,
+      filter_mode: state.outputs.filterMode,
+    });
+    const data = await apiJson(`/api/outputs/compare?${params.toString()}`);
+    state.outputs.tier = data.tier;
+    state.outputs.items = data.items || [];
+    state.outputs.counts = data.counts || null;
+
+    let nextIdx = 0;
+    if (keepKey) {
+      const found = state.outputs.items.findIndex((i) => i.item_key === keepKey);
+      if (found >= 0) nextIdx = found;
+    }
+    state.outputs.selectedIndex = Math.min(nextIdx, Math.max(0, state.outputs.items.length - 1));
+    renderOutputs();
+  } catch (err) {
+    setStatus(`Compare failed: ${err.message}`, true);
+  }
+}
+
+function renderOutputs() {
+  const c = state.outputs.counts;
+  const countsEl = document.getElementById("out-counts-text");
+  if (c) {
+    countsEl.textContent =
+      `Matched: ${c.matched} (Low F1: ${c.low_score}) | Unmatched: ${c.unmatched} | Omitted: ${c.omitted} | Noted: ${c.reviewed}`;
+  }
+
+  const listEl = document.getElementById("out-list");
+  listEl.replaceChildren();
+  const items = state.outputs.items;
+  const emptyEl = document.getElementById("out-empty-state");
+  const detailEl = document.getElementById("out-detail-pane");
+  if (!items.length) {
+    emptyEl.hidden = false;
+    detailEl.hidden = true;
+    return;
+  }
+  emptyEl.hidden = true;
+  detailEl.hidden = false;
+
+  items.forEach((item, idx) => {
+    const st = item.match_status;
+    let statusLabel = st === "matched" ? "Match" : st === "unmatched_pred" ? "Unmatched" : st === "omitted_gold" ? "Omitted" : "Pred";
+    let pillCls = st === "matched" ? (item.ece_correct ? "pill pill-ok" : "pill pill-warn") : "pill pill-err";
+    const predTitle = item.pred && item.pred.recipe && item.pred.recipe.title;
+    const goldTitle = item.gold && item.gold.structured && item.gold.structured.title;
+    const title = predTitle || goldTitle || "(untitled)";
+    const f1Str = item.metrics && item.metrics.ingredient_f1 !== undefined && item.metrics.ingredient_f1 !== null
+      ? `F1:${item.metrics.ingredient_f1.toFixed(2)}`
+      : statusLabel;
+    const confStr = item.pred && item.pred.confidence !== null && item.pred.confidence !== undefined
+      ? ` | p=${item.pred.confidence.toFixed(2)}`
+      : "";
+
+    const btn = el(
+      "button",
+      {
+        type: "button",
+        className: `recipe-item-btn${idx === state.outputs.selectedIndex ? " selected" : ""}`,
+      },
+      [
+        el("div", { className: "group-head" }, [
+          el("strong", { textContent: (item.gold && item.gold.recipe_id) || (item.pred && item.pred.pred_id) || `Item ${idx + 1}` }),
+          el("span", { className: pillCls, textContent: `${f1Str}${confStr}` }),
+        ]),
+        el("span", { textContent: title }),
+      ]
+    );
+    btn.addEventListener("click", () => {
+      state.outputs.selectedIndex = idx;
+      renderOutputs();
+    });
+    listEl.appendChild(el("li", {}, [btn]));
+  });
+
+  renderSelectedOutputItem(items[state.outputs.selectedIndex]);
+}
+
+function renderSelectedOutputItem(item) {
+  const { tier, deckId } = state.outputs;
+  const pred = item.pred;
+  const gold = item.gold;
+  const prec = (pred && pred.recipe) || null;
+  const gstruct = (gold && gold.structured) || null;
+  const title = (prec && prec.title) || (gstruct && gstruct.title) || "(untitled)";
+
+  document.getElementById("out-heading").textContent = `${title}`;
+  document.getElementById("out-index-label").textContent =
+    `${state.outputs.selectedIndex + 1} / ${state.outputs.items.length}`;
+
+  const badges = document.getElementById("out-badges");
+  badges.replaceChildren();
+  badges.appendChild(el("span", { className: "pill pill-muted", textContent: `Status: ${item.match_status}` }));
+  if (pred && pred.confidence !== null && pred.confidence !== undefined) {
+    badges.appendChild(el("span", { className: "pill pill-muted", textContent: `Conf: ${pred.confidence.toFixed(3)}` }));
+  }
+  const m = item.metrics || {};
+  if (item.content_similarity !== null && item.content_similarity !== undefined) {
+    badges.appendChild(el("span", { className: "pill pill-muted", textContent: `Sim: ${item.content_similarity.toFixed(2)}` }));
+  }
+  if (m.ingredient_f1 !== undefined && m.ingredient_f1 !== null) {
+    badges.appendChild(el("span", { className: m.ingredient_f1 >= 0.7 ? "pill pill-ok" : "pill pill-warn", textContent: `Ing F1: ${m.ingredient_f1.toFixed(2)}` }));
+  }
+  if (m.qty_unit_match !== undefined && m.qty_unit_match !== null) {
+    badges.appendChild(el("span", { className: "pill pill-muted", textContent: `Qty/Unit: ${m.qty_unit_match.toFixed(2)}` }));
+  }
+  if (m.direction_f1 !== undefined && m.direction_f1 !== null) {
+    badges.appendChild(el("span", { className: "pill pill-muted", textContent: `Dir F1: ${m.direction_f1.toFixed(2)}` }));
+  }
+  if (m.title_cer !== undefined && m.title_cer !== null) {
+    badges.appendChild(el("span", { className: "pill pill-muted", textContent: `Title CER: ${m.title_cer.toFixed(2)}` }));
+  }
+  if (item.match_status === "matched") {
+    badges.appendChild(el("span", {
+      className: item.ece_correct ? "pill pill-ok" : "pill pill-err",
+      textContent: item.ece_correct ? "ECE Bar: PASS" : "ECE Bar: FAIL",
+    }));
+  }
+
+  const warnRow = document.getElementById("out-warnings");
+  warnRow.replaceChildren();
+  const warnings = (prec && prec.warnings) || [];
+  warnings.forEach((w) => {
+    warnRow.appendChild(el("span", { className: "pill pill-warn", textContent: w.code || "WARNING", title: w.message || "" }));
+  });
+
+  // Card face thumbnails
+  const imgsRow = document.getElementById("out-images");
+  imgsRow.replaceChildren();
+  const predFaces = (pred && pred.image_ids) || [];
+  const goldFaces = (gold && gold.faces) || [];
+  const uniqueFaces = Array.from(new Set([...predFaces, ...goldFaces]));
+  uniqueFaces.forEach((faceId) => {
+    const inPred = predFaces.includes(faceId);
+    const inGold = goldFaces.includes(faceId);
+    const roleTag = inPred && inGold ? "Pred + GT" : inPred ? "Pred only" : "GT only";
+    const src = `/api/spotcheck/image/${encodeURIComponent(tier)}/${encodeURIComponent(deckId)}/${encodeURIComponent(faceId)}`;
+    const scanBtn = el("button", { type: "button", className: "card-scan-btn" }, [
+      el("img", { src, alt: faceId, className: "card-scan-img" }),
+    ]);
+    scanBtn.addEventListener("click", () => openLightbox(src, `${faceId} (${roleTag})`));
+    imgsRow.appendChild(el("div", { className: "face-card" }, [
+      el("div", { className: "face-label", textContent: `${faceId} (${roleTag})` }),
+      scanBtn,
+    ]));
+  });
+
+  // Left panel: Pipeline Final Output
+  const predMeta = document.getElementById("out-pred-meta");
+  const predIngBody = document.getElementById("out-pred-ing-body");
+  const predDirList = document.getElementById("out-pred-dir-list");
+  const predNotesUl = document.getElementById("out-pred-notes");
+  if (!prec) {
+    predMeta.replaceChildren(el("dt", { textContent: "Prediction" }), el("dd", { textContent: "[Omitted — no matching prediction]" }));
+    document.getElementById("out-pred-ing-count").textContent = "0";
+    document.getElementById("out-pred-dir-count").textContent = "0";
+    predIngBody.replaceChildren();
+    predDirList.replaceChildren();
+    predNotesUl.replaceChildren();
+  } else {
+    const yStr = (prec.yield_value && (prec.yield_value.original_text || prec.yield_value.normalized_servings)) || "[None]";
+    predMeta.replaceChildren(
+      el("dt", { textContent: "Title" }),
+      el("dd", { textContent: `${prec.title || ""}${prec.title_is_inferred ? " (inferred)" : ""}` }),
+      el("dt", { textContent: "Yield" }),
+      el("dd", { textContent: String(yStr) }),
+      el("dt", { textContent: "Source Notes" }),
+      el("dd", { textContent: prec.source_notes || "[None]" })
+    );
+    const flatIngs = [];
+    const flatSteps = [];
+    for (const sec of (prec.sections || [])) {
+      for (const ing of (sec.ingredients || [])) flatIngs.push({ ...ing, _sec: sec.name });
+      for (const st of (sec.steps || [])) flatSteps.push(st);
+    }
+    document.getElementById("out-pred-ing-count").textContent = String(flatIngs.length);
+    predIngBody.replaceChildren();
+    flatIngs.forEach((ing, idx) => {
+      const qPair = `${ing.quantity || "—"} → ${ing.normalized_quantity !== null && ing.normalized_quantity !== undefined ? ing.normalized_quantity : "—"}`;
+      const uPair = `${ing.unit || "—"} → ${ing.normalized_unit || "—"}`;
+      predIngBody.appendChild(el("tr", {}, [
+        el("td", { textContent: String(idx + 1) }),
+        el("td", {}, [el("code", { textContent: ing.original_text || "" })]),
+        el("td", { textContent: ing.normalized_text || ing.original_text || "" }),
+        el("td", { textContent: qPair }),
+        el("td", { textContent: uPair }),
+        el("td", {}, [el("strong", { textContent: ing.item || "" })]),
+        el("td", { textContent: ing.note || "" }),
+      ]));
+    });
+    document.getElementById("out-pred-dir-count").textContent = String(flatSteps.length);
+    predDirList.replaceChildren();
+    flatSteps.forEach((st) => {
+      predDirList.appendChild(el("li", { textContent: st.normalized_text || st.text || st.original_text || "" }));
+    });
+    predNotesUl.replaceChildren();
+    const pNotes = prec.notes || [];
+    if (pNotes.length) {
+      pNotes.forEach((n) => predNotesUl.appendChild(el("li", { textContent: n.text || String(n) })));
+    } else {
+      predNotesUl.appendChild(el("li", { textContent: "[None]" }));
+    }
+  }
+
+  // Right panel: GT comparison
+  const gtMeta = document.getElementById("out-gt-meta");
+  const gtIngBody = document.getElementById("out-gt-ing-body");
+  const gtDirList = document.getElementById("out-gt-dir-list");
+  if (!gstruct || !gold) {
+    gtMeta.replaceChildren(el("dt", { textContent: "Ground Truth" }), el("dd", { textContent: "[No matching GT — unmatched/extra prediction]" }));
+    document.getElementById("out-gt-ing-count").textContent = "0";
+    document.getElementById("out-gt-dir-count").textContent = "0";
+    gtIngBody.replaceChildren();
+    gtDirList.replaceChildren();
+  } else {
+    gtMeta.replaceChildren(
+      el("dt", { textContent: "GT ID / Status" }),
+      el("dd", { textContent: `${gold.recipe_id} (${gold.structured_status})` }),
+      el("dt", { textContent: "Title" }),
+      el("dd", { textContent: gstruct.title || "[None]" }),
+      el("dt", { textContent: "Yield" }),
+      el("dd", { textContent: gstruct.yield || "[None]" })
+    );
+    const gIngs = gstruct.ingredients || [];
+    document.getElementById("out-gt-ing-count").textContent = String(gIngs.length);
+    gtIngBody.replaceChildren();
+    gIngs.forEach((ing, idx) => {
+      gtIngBody.appendChild(el("tr", {}, [
+        el("td", { textContent: String(idx + 1) }),
+        el("td", {}, [el("code", { textContent: ing.raw || "" })]),
+        el("td", { textContent: ing.quantity || "null" }),
+        el("td", { textContent: ing.unit || "null" }),
+        el("td", {}, [el("strong", { textContent: ing.item || "" })]),
+      ]));
+    });
+    const gDirs = gstruct.directions || [];
+    document.getElementById("out-gt-dir-count").textContent = String(gDirs.length);
+    gtDirList.replaceChildren();
+    gDirs.forEach((d) => gtDirList.appendChild(el("li", { textContent: d })));
+  }
+
+  // Hydrate Output Review form
+  const rev = item.review || null;
+  const rForm = document.getElementById("out-review-form");
+  const verdict = (rev && rev.verdict) || "Approved";
+  const vRadio = rForm.querySelector(`input[name="out_verdict"][value="${verdict}"]`);
+  if (vRadio) vRadio.checked = true;
+  const tagSet = new Set((rev && rev.tags) || []);
+  for (const cb of rForm.querySelectorAll('input[name="out_tag"]')) {
+    cb.checked = tagSet.has(cb.value);
+  }
+  document.getElementById("out-review-notes").value = (rev && rev.notes) || "";
+}
+
+async function submitOutputReview({ advance = false } = {}) {
+  const item = state.outputs.items[state.outputs.selectedIndex];
+  if (!item) return;
+  const rForm = document.getElementById("out-review-form");
+  const vEl = rForm.querySelector('input[name="out_verdict"]:checked');
+  const tags = Array.from(rForm.querySelectorAll('input[name="out_tag"]:checked')).map((c) => c.value);
+  const payload = {
+    run: state.outputs.run,
+    tier: state.outputs.tier,
+    deck_id: state.outputs.deckId,
+    item_key: item.item_key,
+    verdict: vEl ? vEl.value : "Approved",
+    tags,
+    notes: document.getElementById("out-review-notes").value || "",
+  };
+  try {
+    const res = await apiJson("/api/outputs/review", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    item.review = res.review;
+    if (state.outputs.counts) state.outputs.counts.reviewed = res.reviewed_count;
+    if (advance && state.outputs.selectedIndex + 1 < state.outputs.items.length) {
+      state.outputs.selectedIndex += 1;
+    }
+    renderOutputs();
+    setStatus(`Saved output note for ${item.item_key}`);
+  } catch (err) {
+    setStatus(`Output note save failed: ${err.message}`, true);
+  }
+}
+
+async function copyOutputReviewsMarkdown() {
+  if (!state.outputs.run) return;
+  try {
+    const params = new URLSearchParams({
+      run: state.outputs.run,
+      tier: state.outputs.tier,
+      deck_id: state.outputs.deckId,
+    });
+    const resp = await fetch(`/api/outputs/export?${params.toString()}`);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const md = await resp.text();
+    await navigator.clipboard.writeText(md);
+    setStatus("Copied output review notes Markdown to clipboard");
+  } catch (err) {
+    setStatus(`Clipboard copy failed: ${err.message}`, true);
   }
 }
 
@@ -973,6 +1468,7 @@ document.addEventListener("DOMContentLoaded", () => {
   installClosedByFallback();
 
   document.getElementById("tab-spotcheck").addEventListener("click", () => switchTab("spotcheck"));
+  document.getElementById("tab-outputs").addEventListener("click", () => switchTab("outputs"));
   document.getElementById("tab-builder").addEventListener("click", () => switchTab("builder"));
 
   // Spot-check controls
@@ -1017,6 +1513,57 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("sc-copy-md-btn").addEventListener("click", copyFeedbackMarkdown);
   document.getElementById("sc-download-md-btn").addEventListener("click", downloadFeedbackMarkdown);
   document.getElementById("sc-apply-vault-btn").addEventListener("click", applyVerdictsToVault);
+
+  // Inline GT editor controls
+  document.getElementById("sc-edit-gt-btn").addEventListener("click", () => {
+    if (state.spotcheck.editing) closeGtEditor();
+    else openGtEditor();
+  });
+  document.getElementById("sc-ed-add-ing-btn").addEventListener("click", () => addEditorIngRow({}));
+  document.getElementById("sc-ed-cancel-btn").addEventListener("click", closeGtEditor);
+  document.getElementById("sc-gt-editor").addEventListener("submit", (e) => {
+    e.preventDefault();
+    submitGtEditor();
+  });
+
+  // Final Output Review controls
+  document.getElementById("out-run").addEventListener("change", (e) => {
+    const chosen = state.outputs.runs.find((r) => r.run === e.target.value);
+    state.outputs.run = e.target.value;
+    if (chosen) {
+      state.outputs.tier = chosen.tier;
+      populateOutputDeckOptions(chosen);
+    }
+    loadOutputCompare();
+  });
+  document.getElementById("out-deck").addEventListener("change", (e) => {
+    state.outputs.deckId = e.target.value;
+    loadOutputCompare();
+  });
+  document.getElementById("out-filter").addEventListener("change", (e) => {
+    state.outputs.filterMode = e.target.value;
+    loadOutputCompare();
+  });
+  document.getElementById("out-prev-btn").addEventListener("click", () => {
+    if (state.outputs.selectedIndex > 0) {
+      state.outputs.selectedIndex -= 1;
+      renderOutputs();
+    }
+  });
+  document.getElementById("out-next-btn").addEventListener("click", () => {
+    if (state.outputs.selectedIndex + 1 < state.outputs.items.length) {
+      state.outputs.selectedIndex += 1;
+      renderOutputs();
+    }
+  });
+  document.getElementById("out-review-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    submitOutputReview({ advance: false });
+  });
+  document.getElementById("out-save-next-btn").addEventListener("click", () =>
+    submitOutputReview({ advance: true })
+  );
+  document.getElementById("out-copy-md-btn").addEventListener("click", copyOutputReviewsMarkdown);
 
   // Lightbox controls
   document.getElementById("lb-rotate-btn").addEventListener("click", () => {
@@ -1067,17 +1614,26 @@ document.addEventListener("DOMContentLoaded", () => {
     renderBuilder();
   });
 
-  // Keyboard navigation in Spot-Check when not typing in an input
+  // Keyboard navigation in Spot-Check & Outputs when not typing in an input
   document.addEventListener("keydown", (e) => {
-    if (state.tab !== "spotcheck") return;
     const tag = (e.target && e.target.tagName) || "";
     if (["INPUT", "TEXTAREA", "SELECT"].includes(tag) || (e.target && e.target.isContentEditable)) return;
-    if (e.key === "ArrowRight" && state.spotcheck.selectedIndex + 1 < state.spotcheck.items.length) {
-      state.spotcheck.selectedIndex += 1;
-      renderSpotcheck();
-    } else if (e.key === "ArrowLeft" && state.spotcheck.selectedIndex > 0) {
-      state.spotcheck.selectedIndex -= 1;
-      renderSpotcheck();
+    if (state.tab === "spotcheck" && !state.spotcheck.editing) {
+      if (e.key === "ArrowRight" && state.spotcheck.selectedIndex + 1 < state.spotcheck.items.length) {
+        state.spotcheck.selectedIndex += 1;
+        renderSpotcheck();
+      } else if (e.key === "ArrowLeft" && state.spotcheck.selectedIndex > 0) {
+        state.spotcheck.selectedIndex -= 1;
+        renderSpotcheck();
+      }
+    } else if (state.tab === "outputs") {
+      if (e.key === "ArrowRight" && state.outputs.selectedIndex + 1 < state.outputs.items.length) {
+        state.outputs.selectedIndex += 1;
+        renderOutputs();
+      } else if (e.key === "ArrowLeft" && state.outputs.selectedIndex > 0) {
+        state.outputs.selectedIndex -= 1;
+        renderOutputs();
+      }
     }
   });
 

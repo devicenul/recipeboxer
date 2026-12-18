@@ -26,6 +26,7 @@ from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
 
 from evals import intake_real, vault
+from evals.metrics.extraction import match_recipes_by_content, score_recipe
 from evals.tiers import (
     ACTIVE_TIERS,
     corpus_dir_for,
@@ -166,6 +167,44 @@ class SpotcheckReviewPayload(BaseModel):
 class ApplyStatusRequest(BaseModel):
     tier: str
     deck_id: str
+
+
+class StructuredIngredientInput(BaseModel):
+    raw: str = ""
+    quantity: Optional[str] = None
+    unit: Optional[str] = None
+    item: str = ""
+    section: Optional[str] = None
+    note: Optional[str] = None
+
+
+class StructuredPayload(BaseModel):
+    model_config = {"populate_by_name": True}
+
+    title: str = ""
+    yield_str: Optional[str] = Field(default=None, alias="yield")
+    source_note: Optional[str] = None
+    ingredients: List[StructuredIngredientInput] = Field(default_factory=list)
+    directions: List[str] = Field(default_factory=list)
+    notes: List[str] = Field(default_factory=list)
+
+
+class UpdateStructuredRequest(BaseModel):
+    tier: str
+    deck_id: str
+    recipe_id: str
+    structured: StructuredPayload
+    structured_status: Literal["verified", "drafted_unreviewed", "needs_edits", "pending_draft"] = "verified"
+
+
+class OutputReviewPayload(BaseModel):
+    run: str
+    tier: str
+    deck_id: str
+    item_key: str
+    verdict: Literal["Approved", "Needs_Work"] = "Approved"
+    tags: List[str] = Field(default_factory=list)
+    notes: str = ""
 
 
 class CreateSessionRequest(BaseModel):
@@ -554,6 +593,368 @@ def create_app(
             "excluded": n_exc,
             "vault_file": v_file.name,
         }
+
+    @app.post("/api/spotcheck/update-structured")
+    def update_spotcheck_structured(req: UpdateStructuredRequest) -> Dict[str, Any]:
+        t_norm = normalize_tier(req.tier)
+        v_file = _resolve_vault_file(t_norm, root, must_exist=True)
+        doc = _load_gt_doc(v_file, identity_path)
+        deck = next((d for d in doc.get("decks", []) if d.get("deck_id") == req.deck_id), None)
+        if deck is None:
+            raise HTTPException(status_code=404, detail=f"Deck {req.deck_id!r} not found")
+
+        rec = next((r for r in deck.get("recipes", []) if r.get("recipe_id") == req.recipe_id), None)
+        if rec is None:
+            raise HTTPException(status_code=404, detail=f"Recipe {req.recipe_id!r} not found")
+
+        ing_rows: List[Dict[str, Any]] = []
+        for ing in req.structured.ingredients:
+            raw_clean = ing.raw.strip()
+            item_clean = ing.item.strip()
+            if not raw_clean and not item_clean:
+                continue
+            row: Dict[str, Any] = {
+                "raw": raw_clean or item_clean,
+                "quantity": (ing.quantity.strip() or None) if ing.quantity is not None else None,
+                "unit": (ing.unit.strip() or None) if ing.unit is not None else None,
+                "item": item_clean or raw_clean,
+                "section": (ing.section.strip() or None) if ing.section is not None else None,
+            }
+            if ing.note and ing.note.strip():
+                row["note"] = ing.note.strip()
+            ing_rows.append(row)
+
+        structured_dict = {
+            "title": req.structured.title.strip(),
+            "yield": (req.structured.yield_str.strip() or None) if req.structured.yield_str is not None else None,
+            "source_note": (req.structured.source_note.strip() or None) if req.structured.source_note is not None else None,
+            "ingredients": ing_rows,
+            "directions": [s.strip() for s in req.structured.directions if s and s.strip()],
+            "notes": [n.strip() for n in req.structured.notes if n and n.strip()],
+        }
+        rec["structured"] = structured_dict
+        rec["structured_status"] = req.structured_status
+        doc["updated"] = _utc_now_iso()
+        _save_gt_doc(v_file, doc, recipients_path)
+
+        return {
+            "saved": True,
+            "tier": t_norm,
+            "deck_id": req.deck_id,
+            "recipe_id": req.recipe_id,
+            "structured_status": req.structured_status,
+            "structured": structured_dict,
+            "vault_file": v_file.name,
+        }
+
+    # -----------------------------------------------------------------------
+    # Final Output Review Routes (evals/reports/*/outputs.json vs GT)
+    # -----------------------------------------------------------------------
+    def _output_reviews_file(run_name: str, tier: str, deck_id: str) -> Path:
+        r_seg = _validate_safe_segment(run_name, "run")
+        t_seg = _validate_safe_segment(normalize_tier(tier), "tier")
+        d_seg = _validate_safe_segment(deck_id, "deck_id")
+        return reviews_dir / f"output__{r_seg}__{t_seg}__{d_seg}_reviews.json"
+
+    def _load_output_reviews(run_name: str, tier: str, deck_id: str) -> Dict[str, Any]:
+        rf = _output_reviews_file(run_name, tier, deck_id)
+        if rf.exists():
+            try:
+                data = json.loads(rf.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    return data
+            except Exception:
+                pass
+        return {"run": run_name, "tier": normalize_tier(tier), "deck_id": deck_id, "reviews": {}}
+
+    @app.get("/api/outputs/runs")
+    def list_output_runs() -> Dict[str, Any]:
+        reports_dir = (root / "evals" / "reports").resolve()
+        runs: List[Dict[str, Any]] = []
+        if reports_dir.is_dir():
+            candidates = sorted(
+                [p for p in reports_dir.iterdir() if p.is_dir() and (p / "outputs.json").is_file()],
+                key=lambda x: x.stat().st_mtime,
+                reverse=True,
+            )
+            for run_dir in candidates:
+                try:
+                    data = json.loads((run_dir / "outputs.json").read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                t_raw = data.get("tier") or "T3"
+                t_norm = normalize_tier(t_raw) if is_known(normalize_tier(t_raw)) else str(t_raw)
+                decks_meta = []
+                for d in data.get("decks", []):
+                    decks_meta.append({
+                        "deck_id": d.get("deck_id", "d01"),
+                        "n_recipes": len(d.get("recipes", [])),
+                        "status": d.get("status", "ok"),
+                    })
+                report_dirs = [
+                    sub.name
+                    for sub in sorted(run_dir.iterdir())
+                    if sub.is_dir() and (sub / "report.json").is_file()
+                ]
+                runs.append({
+                    "run": run_dir.name,
+                    "run_id": data.get("run_id"),
+                    "tier": t_norm,
+                    "decks": decks_meta,
+                    "report_dirs": report_dirs,
+                })
+        return {"runs": runs}
+
+    @app.get("/api/outputs/compare")
+    def compare_output_run(
+        run: str = Query(...),
+        deck_id: Optional[str] = Query(default=None),
+        filter_mode: Literal["all", "matched", "low_score", "unmatched", "omitted"] = Query(default="all"),
+    ) -> Dict[str, Any]:
+        run_seg = _validate_safe_segment(run, "run")
+        reports_dir = (root / "evals" / "reports").resolve()
+        run_dir = (reports_dir / run_seg).resolve()
+        outputs_file = run_dir / "outputs.json"
+        if not _is_within(run_dir, reports_dir) or not outputs_file.is_file():
+            raise HTTPException(status_code=404, detail=f"Run outputs not found: {run!r}")
+
+        out_data = json.loads(outputs_file.read_text(encoding="utf-8"))
+        t_norm = normalize_tier(out_data.get("tier") or "T3")
+        if not is_known(t_norm) or is_archived(t_norm):
+            raise HTTPException(status_code=400, detail=f"Unsupported run tier: {t_norm!r}")
+
+        decks = out_data.get("decks", [])
+        if not decks:
+            raise HTTPException(status_code=404, detail=f"No decks recorded in run {run_seg!r}")
+        sel_deck_id = deck_id or decks[0].get("deck_id", "d01")
+        out_deck = next((d for d in decks if d.get("deck_id") == sel_deck_id), None)
+        if out_deck is None:
+            raise HTTPException(status_code=404, detail=f"Deck {sel_deck_id!r} not found in run {run_seg!r}")
+
+        pred_raw_list: List[Dict[str, Any]] = out_deck.get("recipes", [])
+
+        # Normalize Recipe Schema v2 dict -> scoring dict identically to evaluator.py
+        from recipeboxer.models.recipe import Recipe as _RecipeModel
+
+        pred_for_match: List[Dict[str, Any]] = []
+        for pr in pred_raw_list:
+            rec_obj = pr.get("recipe")
+            scoring_rec = None
+            if isinstance(rec_obj, dict) and "sections" in rec_obj:
+                try:
+                    scoring_rec = _RecipeModel.model_validate(rec_obj).to_scoring_dict()
+                except Exception:
+                    scoring_rec = None
+            elif isinstance(rec_obj, dict):
+                scoring_rec = rec_obj
+            pred_for_match.append({"image_ids": pr.get("image_ids", []), "recipe": scoring_rec})
+
+        # Load matching vault GT (if present)
+        gold_all: List[Dict[str, Any]] = []
+        gold_text: List[Dict[str, Any]] = []
+        has_gt = False
+        try:
+            v_file = _resolve_vault_file(t_norm, root, must_exist=True)
+            gt_doc = _load_gt_doc(v_file, identity_path)
+            gt_deck = next((d for d in gt_doc.get("decks", []) if d.get("deck_id") == sel_deck_id), None)
+            if gt_deck is not None:
+                has_gt = True
+                gold_all = gt_deck.get("recipes", [])
+                gold_text = [
+                    r for r in gold_all
+                    if str(r.get("score_policy") or "score").lower() != "exclude"
+                    and not r.get("excluded_reason")
+                    and (r.get("verbatim") or (isinstance(r.get("structured"), dict) and len(r["structured"]) > 0))
+                ]
+        except HTTPException:
+            pass
+
+        rev_doc = _load_output_reviews(run_seg, t_norm, sel_deck_id)
+        reviews_map: Dict[str, Any] = rev_doc.get("reviews", {})
+
+        items: List[Dict[str, Any]] = []
+        if has_gt and gold_text:
+            matched_pairs, unmatched_preds, unmatched_golds = match_recipes_by_content(
+                pred_for_match, gold_text, min_overlap=0.10
+            )
+            for p_idx, g_idx, sim in matched_pairs:
+                pr_raw = pred_raw_list[p_idx]
+                pr_match = pred_for_match[p_idx]
+                g_rec = gold_text[g_idx]
+                g_struct = g_rec.get("structured")
+                g_status = g_rec.get("structured_status", "pending_draft")
+                target_g_struct = (
+                    g_struct
+                    if (isinstance(g_struct, dict) and g_struct and g_status not in ("pending", "pending_text_only_draft", "pending_draft"))
+                    else None
+                )
+                row = score_recipe(
+                    pred=pr_match.get("recipe"),
+                    gold_structured=target_g_struct,
+                    gold_verbatim=g_rec.get("verbatim"),
+                )
+                ing_f1 = row.get("ingredient_f1")
+                ece_ok = bool((sim >= 0.5) and (ing_f1 is not None and ing_f1 >= 0.7))
+                pred_id = pr_raw.get("pred_id") or f"p{p_idx}"
+                gold_id = g_rec.get("recipe_id") or f"g{g_idx}"
+                item_key = f"matched:{gold_id}:{pred_id}"
+                items.append({
+                    "item_key": item_key,
+                    "match_status": "matched",
+                    "content_similarity": round(float(sim), 4),
+                    "ece_correct": ece_ok,
+                    "metrics": {
+                        "title_cer": row.get("title_cer"),
+                        "ingredient_f1": ing_f1,
+                        "qty_unit_match": row.get("qty_unit_match"),
+                        "direction_f1": row.get("direction_f1"),
+                        "hallucination_rate": row.get("hallucination_rate"),
+                        "omission_rate": row.get("omission_rate"),
+                        "verbatim_cer": row.get("verbatim_cer"),
+                    },
+                    "pred": pr_raw,
+                    "gold": {
+                        "recipe_id": gold_id,
+                        "faces": g_rec.get("faces", []),
+                        "verbatim": g_rec.get("verbatim", []),
+                        "structured": g_struct or {},
+                        "structured_status": g_status,
+                    },
+                    "review": reviews_map.get(item_key),
+                })
+
+            for p_idx in unmatched_preds:
+                pr_raw = pred_raw_list[p_idx]
+                pred_id = pr_raw.get("pred_id") or f"p{p_idx}"
+                item_key = f"pred:{p_idx}:{pred_id}"
+                items.append({
+                    "item_key": item_key,
+                    "match_status": "unmatched_pred",
+                    "content_similarity": 0.0,
+                    "ece_correct": False,
+                    "metrics": {},
+                    "pred": pr_raw,
+                    "gold": None,
+                    "review": reviews_map.get(item_key),
+                })
+
+            for g_idx in unmatched_golds:
+                g_rec = gold_text[g_idx]
+                gold_id = g_rec.get("recipe_id") or f"g{g_idx}"
+                item_key = f"gold:{gold_id}"
+                items.append({
+                    "item_key": item_key,
+                    "match_status": "omitted_gold",
+                    "content_similarity": 0.0,
+                    "ece_correct": False,
+                    "metrics": {},
+                    "pred": None,
+                    "gold": {
+                        "recipe_id": gold_id,
+                        "faces": g_rec.get("faces", []),
+                        "verbatim": g_rec.get("verbatim", []),
+                        "structured": g_rec.get("structured") or {},
+                        "structured_status": g_rec.get("structured_status", "pending_draft"),
+                    },
+                    "review": reviews_map.get(item_key),
+                })
+        else:
+            for p_idx, pr_raw in enumerate(pred_raw_list):
+                pred_id = pr_raw.get("pred_id") or f"p{p_idx}"
+                item_key = f"pred:{p_idx}:{pred_id}"
+                items.append({
+                    "item_key": item_key,
+                    "match_status": "pred_only",
+                    "content_similarity": None,
+                    "ece_correct": None,
+                    "metrics": {},
+                    "pred": pr_raw,
+                    "gold": None,
+                    "review": reviews_map.get(item_key),
+                })
+
+        counts = {
+            "total": len(items),
+            "matched": sum(1 for i in items if i["match_status"] == "matched"),
+            "low_score": sum(
+                1 for i in items
+                if i["match_status"] == "matched"
+                and i["metrics"].get("ingredient_f1") is not None
+                and i["metrics"]["ingredient_f1"] < 0.7
+            ),
+            "unmatched": sum(1 for i in items if i["match_status"] == "unmatched_pred"),
+            "omitted": sum(1 for i in items if i["match_status"] == "omitted_gold"),
+            "reviewed": len(reviews_map),
+        }
+
+        if filter_mode == "matched":
+            filtered = [i for i in items if i["match_status"] == "matched"]
+        elif filter_mode == "low_score":
+            filtered = [
+                i for i in items
+                if i["match_status"] == "matched"
+                and i["metrics"].get("ingredient_f1") is not None
+                and i["metrics"]["ingredient_f1"] < 0.7
+            ]
+        elif filter_mode == "unmatched":
+            filtered = [i for i in items if i["match_status"] == "unmatched_pred"]
+        elif filter_mode == "omitted":
+            filtered = [i for i in items if i["match_status"] == "omitted_gold"]
+        else:
+            filtered = items
+
+        return {
+            "run": run_seg,
+            "tier": t_norm,
+            "deck_id": sel_deck_id,
+            "has_gt": has_gt,
+            "counts": counts,
+            "items": filtered,
+        }
+
+    @app.post("/api/outputs/review")
+    def save_output_review(payload: OutputReviewPayload) -> Dict[str, Any]:
+        run_seg = _validate_safe_segment(payload.run, "run")
+        t_norm = normalize_tier(payload.tier)
+        rev_doc = _load_output_reviews(run_seg, t_norm, payload.deck_id)
+        rec = {
+            "item_key": payload.item_key,
+            "verdict": payload.verdict,
+            "tags": [t.strip() for t in payload.tags if t and t.strip()],
+            "notes": payload.notes.strip(),
+            "reviewed_at": _utc_now_iso(),
+        }
+        rev_doc.setdefault("reviews", {})[payload.item_key] = rec
+        rev_doc["updated_at"] = _utc_now_iso()
+        _atomic_write_json(_output_reviews_file(run_seg, t_norm, payload.deck_id), rev_doc)
+        return {"saved": True, "review": rec, "reviewed_count": len(rev_doc["reviews"])}
+
+    @app.get("/api/outputs/export")
+    def export_output_reviews(
+        run: str = Query(...),
+        tier: str = Query(default="T3"),
+        deck_id: str = Query(default="d01"),
+    ) -> Response:
+        run_seg = _validate_safe_segment(run, "run")
+        t_norm = normalize_tier(tier)
+        rev_doc = _load_output_reviews(run_seg, t_norm, deck_id)
+        reviews_map: Dict[str, Any] = rev_doc.get("reviews", {})
+        flagged = [r for r in reviews_map.values() if r.get("verdict") == "Needs_Work" or r.get("notes") or r.get("tags")]
+        lines = [
+            f"# Final Output Review — Run `{run_seg}` ({t_norm} / `{deck_id}`)",
+            "",
+            f"- **Reviewed:** {len(reviews_map)} item(s)",
+            f"- **Flagged / With Notes:** {len(flagged)}",
+            "",
+        ]
+        for rec in sorted(flagged, key=lambda x: x.get("item_key", "")):
+            lines.append(f"### `{rec.get('item_key')}` — **{rec.get('verdict')}**")
+            if rec.get("tags"):
+                lines.append(f"- **Tags:** {', '.join(rec['tags'])}")
+            if rec.get("notes"):
+                lines.append(f"- **Notes:** {rec['notes']}")
+            lines.append("")
+        return PlainTextResponse("\n".join(lines), media_type="text/markdown; charset=utf-8")
 
     # -----------------------------------------------------------------------
     # Eval Set Builder Routes

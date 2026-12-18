@@ -795,6 +795,24 @@ dialog::backdrop {
   margin-top: 1rem;
 }
 
+.edit-table input[type="text"] {
+  width: 100%;
+  min-width: 72px;
+  min-height: 32px;
+  padding: 0.25rem 0.4rem;
+  font-size: 0.84rem;
+}
+
+.out-images-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 0.65rem;
+}
+
+.out-images-row .card-scan-img {
+  max-height: 220px;
+}
+
 @media (max-width: 1080px) {
   .spotcheck-grid,
   .detail-grid,
