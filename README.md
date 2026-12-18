@@ -1,283 +1,154 @@
 # RecipeBoxer
 
-**Intelligent recipe card digitization, visual AI pairing engine, and HITL (Human-in-the-Loop) correlation platform for vintage, handwritten, and multi-sided recipe collections.**
+Turn a shoebox, binder, or stack of family recipe cards into clean, structured digital recipes and lasting heirloom cookbooks.
+
+RecipeBoxer is built for real-world kitchen archives: faded cursive index cards, typed notes, newspaper clippings, front-and-back cards, multi-recipe cookbook pages, and the stray grocery lists mixed in with them. It uses Gemini multimodal models to read and group your scans, pauses for quick side-by-side human review where judgment matters, and exports to the formats you actually want to keep.
 
 ---
 
-## Overview & Key Features
+## From Shoebox to Heirloom Cookbook
 
-RecipeBoxer transforms disorganized shoe boxes, albums, and binders of vintage handwritten, typewritten, and clipping recipe cards into structured digital recipes, heirloom family cookbooks, and culinary manager formats.
-
-### Core Capabilities
-
-- **Multi-Modal Substrate Fingerprinting**: Extracts paper color centroids in CIELAB space ($\Delta E$), paper stock texture, ruled lines, ink characteristics, and horizontally mirrored stain bleed-through using Gemini 3.7 / 2.5 multimodal models.
-- **Open-Ended N-Part Sequence Correlation Engine**:
-  - *Stage 1 (Visual & Physical Screening)*: High-speed heuristic pruning based on CIELAB $\Delta E$, scan proximity decay, paper ruling, and stain symmetry.
-  - *Stage 2 (Directed Semantic Reasoning & Sequence Chaining)*: Evaluates narrative continuity across card transitions and constructs a directed transition graph with maximal DAG path chaining to automatically correlate multi-card recipes ($N \ge 1$).
-- **Asynchronous HITL (Human-in-the-Loop) Review**: Real-time Server-Sent Events (SSE) telemetry paired with a keyboard-driven Rapid Review Queue (`Space`, `S`, `B`, `X`, `Tab`), slide-out alternate candidate ranking drawer, and unified "Part 1 of N" sequence reordering, splitting, and merging.
-- **Split-Screen Recipe Editor & Image Inspection**: Side-by-side verification with 50/50 split-screen layout, synchronized pan and zoom (up to 400%), 90° lossless rotation, and adaptive image enhancement filters (brightness, contrast, negative inversion) for faded pencil and aged cursive.
-- **Pluggable Ingestion Sources**: Ingest from local filesystem folders, drag-and-drop multipart uploads, Google Photos albums with OAuth2 auto-refresh, and Cloud Drive / Object Storage (Google Drive, AWS S3, Google Cloud Storage).
-- **9-Format Recipe Export Matrix**:
-  1. **Plan To Eat CSV**: RFC 4180 compliant 9-column format with strict CRLF line terminators.
-  2. **Schema.org Recipe JSON-LD**: Web standard structured recipe metadata (`@graph`, `HowToStep`, ISO 8601 durations).
-  3. **Google Docs Archival Exporter**: Structured Google Docs API batch updates and downloadable HTML archives with embedded card scans.
-  4. **Heirloom DOCX**: Formatted Microsoft Word cookbook document with title pages, metadata tables, and embedded scan photos.
-  5. **Printable PDF**: High-resolution print-ready cookbook with custom typography, headers, and footer page numbering.
-  6. **Obsidian Markdown**: YAML frontmatter and wikilink image embeds formatted for Obsidian Recipe View plugins.
-  7. **Cooklang (`.cook`)**: Plain-text culinary markup with `@ingredient{}`, `#cookware{}`, and `~timer{}` step annotations.
-  8. **Paprika (`.paprikarecipes`)**: Compressed gzip archives containing recipe JSON and base64-encoded card photos for 1-click Paprika app import.
-  9. **Raw JSON**: Complete lossless `RecipeSchema` JSON array backup.
-- **Portable Project State Persistence (`.recipeboxer` Archives)**: Portable, compressed project archive container storing full session manifests (card sequences, fingerprints, recipes, HITL review decisions, marginalia notes) alongside original card scans with content-addressed SHA-256 digests. Supports export-view "Save Project As..." and "Merge into Existing Project...".
-- **Incremental Ingestion with Duplicate-Skipping**: Baseline archive selection during ingestion; streaming SHA-256 card hashing automatically skips previously processed cards during OCR, fingerprinting, and correlation, preserving API quotas while seamlessly merging baseline recipes.
-- **Configurable Multi-Format Recipe Ordering & Grouping**: Interactive drag-and-drop recipe reordering with 5 categorical grouping presets (Course, Contributor, Tags, Alphabetical, Custom) generating formatted section divider pages and styled Tables of Contents with right-aligned dot leaders across DOCX, PDF, Google Docs, and Markdown cookbook exports.
-- **"First Run" Interactive UI Guided Tour**: Accessible 6-step onboarding walkthrough overlay built directly into the React frontend with keyboard controls and localStorage persistence.
-- **Cross-Platform Tooling & Standalone Distribution**: Native bootstrap, execution, testing, and PyInstaller packaging scripts for macOS, Linux, and Windows.
+1. **Bring your box as-is.** Scan or photograph cards into a local folder, drag-and-drop them in the web UI, or pull from Google Photos, Google Drive, or cloud storage (S3 / GCS). Re-running on a growing collection automatically skips cards already seen (via SHA-256 content hashing) so you never pay to process the same card twice.
+2. **Review groupings and multi-recipe pages side-by-side.** RecipeBoxer pairs fronts with backs and chains multi-card recipes (`Part 1 of N`), then pauses in a keyboard-driven review queue (`Space` to approve, `S` to skip, `B` to keep standalone, `X` to reject, `Tab` for alternate matches). You can reorder cards, split a cookbook page containing multiple recipes into separate cropped regions, and skip non-recipe clutter like blank backs or handwritten shopping lists.
+3. **Edit transcripts next to the original scan.** The 50/50 split-screen editor puts the card image beside the structured ingredients and directions, with synchronized pan/zoom (up to 400%), 90° rotation, brightness/contrast controls, and negative inversion for faint pencil. Ambiguous or damaged handwriting is marked with `UNCERTAIN` underlines or `[illegible: faded/stain/torn]` badges instead of being silently guessed.
+4. **Create lasting family artifacts.** Export your collection as:
+   - **Printable PDF & Heirloom Word (`.docx`) cookbooks** — chaptered by Course, Contributor, Tags, Alphabetical, or custom drag-and-drop order, with a Table of Contents and embedded card scans.
+   - **Google Docs** — formatted archival documents with embedded photos (via API or downloadable HTML).
+   - **Obsidian Markdown** — clean notes with YAML frontmatter and wikilink image embeds.
+   - **Paprika (`.paprikarecipes`) & Plan To Eat CSV** — ready for one-click import into recipe managers (strict 9-column RFC 4180 CSV with CRLF line endings for Plan To Eat).
+   - **Schema.org JSON-LD, Cooklang (`.cook`), and Raw JSON** — structured web, plain-text culinary markup, and lossless JSON backups.
+   - **Portable `.recipeboxer` project archives** — self-contained ZIP bundles holding your original scans, groupings, edits, and notes so you can back up, share, or merge boxes incrementally on another machine.
 
 ---
 
-## Documentation
+## Getting Started
 
-Complete documentation for RecipeBoxer is organized under the [`docs/`](docs/) directory:
+### Prerequisites
 
-- [**System Architecture** (`docs/ARCHITECTURE.md`)](docs/ARCHITECTURE.md): Complete pipeline design, LLM orchestration, `DeckBackground` likelihood ratios, path-cover optimization, failure models, Schema v2, and frontend UI contracts.
-- [**Evaluation Framework & Honesty Rules** (`docs/EVALS.md`)](docs/EVALS.md): Anti-cheat invariants, benchmark tiers T0–T4, black-box runner, encrypted ground-truth vault, scoring protocols, verified pricing, and certified baselines.
-- [**Test Infrastructure** (`docs/TEST_INFRA.md`)](docs/TEST_INFRA.md): Anti-cheat canaries, static AST invariant checks, hermetic API key isolation, `ScriptedLLMClient` test doubles, execution tiers, and test triage catalog.
-- [**User Guide & Settings** (`docs/USER_GUIDE.md`)](docs/USER_GUIDE.md): Getting a Gemini API key, free vs. paid tier recommendations (paid key recommended for family photo privacy), quality profiles, spend caps, legibility markers, and 9-format recipe exporting.
-- [**Strategic Roadmap** (`docs/ROADMAP.md`)](docs/ROADMAP.md): Canonical project roadmap tracking completed milestones (M1–M16, eval remediation), Gate B certification, and prioritized backlog.
-- [**CI & Evaluation Security** (`docs/CI.md`)](docs/CI.md): Two-workflow GitHub Actions split isolating untrusted PR execution from trusted ground-truth decryption.
+- **Python 3.10+** (3.10 through 3.14 supported)
+- **Node.js 18+ and npm** (for building and testing the React UI)
+- **Google Gemini API key** *(optional for UI exploration and offline tests; required to analyze and transcribe cards)* — set `GEMINI_API_KEY` in a `.env` file or shell environment, or paste it into the **Settings** tab in the web UI.
 
-> [!IMPORTANT]
-> **Evaluation Honesty Note**: Earlier benchmark results were produced by code and tests that could read answers instead of deriving them (manifest/hash lookups, filename heuristics, canned fallback recipes). An October 2026 audit removed these, added anti-cheat invariants (INV-AC1..INV-AC6) with tests, and moved evaluation to a black-box harness scored against encrypted ground truth. See [`docs/EVALS.md`](docs/EVALS.md) for the current honest baselines.
+> [!TIP]
+> **Family photo privacy & spend control:** On Gemini's free tier, Google may use submitted images and prompts to improve its products, and daily request quotas are very tight. For personal or sentimental family recipes, we recommend a **Paid (Pay-As-You-Go) API key** with a hard monthly budget in Google AI Studio plus a per-run spend cap in RecipeBoxer Settings. See [docs/USER_GUIDE.md](docs/USER_GUIDE.md) for cost estimates and setup details.
 
-### Developer & Agent Context Hub
+### Install & Run
 
-- [**`_agents/README.md`**](_agents/README.md): Fast-orientation index and onboarding guide for AI agents and human developers.
-- [**`_agents/ARCHITECTURE.md`**](_agents/ARCHITECTURE.md): Comprehensive breakdown of the Python backend (Google Antigravity SDK orchestrator, SQLite WAL persistence, two-stage correlation engine, FastAPI/SSE) and React 18+ SPA.
-- [**`_agents/INVARIANTS.md`**](_agents/INVARIANTS.md): Non-negotiable architectural guardrails (SQLite WAL concurrency, Plan To Eat RFC 4180 CSV escaping, HITL async barrier semantics, Vite SPA static bundle contracts).
-- [**`_agents/TESTING_GUIDELINES.md`**](_agents/TESTING_GUIDELINES.md): Testing philosophy, 4-tier test pyramid, pytest & Vitest testing guides, fixtures, and regression checklists.
-- [**`_agents/EXTENDING_RECIPEBOXER.md`**](_agents/EXTENDING_RECIPEBOXER.md): Step-by-step developer extension guides with code examples for adding source providers, custom prompt branches, and export format serializers.
-- [**`docs/ROADMAP.md`**](docs/ROADMAP.md): Canonical project roadmap (root `ROADMAP.md` redirects here).
-- [**`SCRIPTS.md`**](SCRIPTS.md): Comprehensive script usage and troubleshooting guide for all POSIX and Windows scripts.
-
-
----
-
-## Prerequisites
-
-- **Python 3.10+** (Python 3.10, 3.11, 3.12, 3.13, 3.14 supported).
-- **Node.js 18+** & **npm** (for building and testing the React frontend).
-- *(Optional)* **Google Gemini API Key** for live multimodal AI processing (`GEMINI_API_KEY`). All test suites, synthetic card generators, and offline modes operate hermetically with mock fixtures when no key is supplied.
-
----
-
-## Multi-Platform Quickstart
-
-### macOS & Linux (POSIX)
+**macOS & Linux:**
 
 ```bash
-# 1. Bootstrap environment and install backend + frontend dependencies
+# 1. Create .venv, install Python dependencies, and build the React UI
 ./setup.sh
 
-# 2. Run the automated test suites (2,205+ tests: 1,848 Python pytest + 357 Frontend Vitest)
-./test.sh
-cd frontend && npm test -- --run && cd ..
-
-# 3. Start the RecipeBoxer API server and embedded React SPA
+# 2. Start the server and open http://127.0.0.1:8000
 ./run.sh
-
-# 4. (Optional) Build standalone executable binary and wheel packages
-./build.sh --all
 ```
 
-### Windows (PowerShell)
+**Windows (PowerShell):**
 
 ```powershell
-# 1. Bootstrap environment and install backend + frontend dependencies
+# If PowerShell blocks local scripts in this session:
+# Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+
 .\setup.ps1
-
-# 2. Run the automated test suites (2,205+ tests: 1,848 Python pytest + 357 Frontend Vitest)
-.\test.ps1
-cd frontend; npm test -- --run; cd ..
-
-# 3. Start the RecipeBoxer API server and embedded React SPA
 .\run.ps1
-
-# 4. (Optional) Build standalone executable and distribution packages
-.\build.ps1 -All
 ```
 
-### Windows (Command Prompt)
+**Windows (Command Prompt):**
 
 ```cmd
-:: 1. Bootstrap environment
 setup.bat
-
-:: 2. Start API server and launch application
 run.bat
 ```
 
-Once started, open your web browser to **`http://127.0.0.1:8000`** to access the RecipeBoxer interface.
+Once running, open **`http://127.0.0.1:8000`** in your browser. An interactive 6-step guided tour greets first-time visitors (and can be reopened anytime from the **Tour** button in the header).
 
----
+> [!NOTE]
+> The React UI builds automatically into `recipeboxer/api/static/` during `./setup.sh` (and `.\setup.ps1` / `setup.bat`) whenever `npm` is available and the bundle isn't built yet. You do not need to run a separate frontend dev server for normal use.
 
-## End-to-End Workflow Guide
+### Cutting API Costs by 50% on Large Boxes (`--batch`)
 
-RecipeBoxer provides an intuitive 4-stage pipeline for digitizing physical card collections:
+If you are digitizing a large box and don't need instant card-by-card streaming, opt into **Background Batch Mode**:
 
-```
-┌─────────────────┐     ┌──────────────────┐     ┌──────────────────────┐     ┌─────────────────────┐
-│  1. Ingestion   │ ──► │  2. HITL Queue   │ ──► │   3. Recipe Editor   │ ──► │      4. Export      │
-│  (Multi-Source) │     │ (Rapid Keyboard) │     │ (Split-Screen & CV)  │     │ (9 Formats / Print) │
-└─────────────────┘     └──────────────────┘     └──────────────────────┘     └─────────────────────┘
-```
+- **In the Web UI:** Toggle **Save 50% (Background Batch Mode)** in the Ingestion configuration panel before starting a session.
+- **On the CLI:** Pass `--batch` to the headless analyzer:
+  ```bash
+  recipeboxer analyze --input ./my-cards --out ./results.json --batch
+  ```
 
-### 1. Ingestion Setup & Throttling
-- **Select Source**: Choose between **Local Folder / Uploads**, **Google Photos**, **Google Drive**, or **Cloud Storage (S3 / GCS)**.
-- **Configure Throttling**:
-  - **Parallel Mode**: High-throughput parallel processing with configurable concurrency (`max_concurrency: 5`).
-  - **Slow-Batch Mode**: Paces API calls in small batches (e.g., 2–4 cards per batch with 2.0s delays) to prevent API rate limits on free-tier quotas.
-- **Dynamic Thinking Budget**: Enable extended reasoning tokens (1,024–4,096 tokens) for degraded cursive and faint pencil cards.
+Background Batch Mode routes batchable pipeline stages through the Gemini Batch API for a **50% API cost discount** in exchange for asynchronous turnaround.
 
-### 2. Rapid HITL Queue & Hotkey Review
-When card sequences have ambiguous visual or semantic confidence scores, the pipeline pauses for human review:
-- **`Space`**: **Approve Sequence** — confirms the proposed "Part 1 ... Part N" sequence and advances the queue.
-- **`S`**: **Standalone Card** — marks the card as an independent single-part recipe.
-- **`B`**: **Invert Sequence** — reverses the order of the card sequence.
-- **`X`**: **Reject Scan** — discards non-recipe cards, blank backs, or blurry scans.
-- **`Tab`**: **Candidate Drawer** — opens the ranked candidate drawer to inspect or select alternate sequence matches.
-- **Sequence Controls ("Part 1 ... N")**: Drag-and-drop cards to reorder sequence positions, split cards into separate recipes, or merge adjacent proposals into multi-card sets.
-
-### 3. Split-Screen Recipe Editor & Image Inspection
-- **Side-by-Side Verification**: 50/50 view displaying the original card scan carousel on the left and the editable recipe form on the right.
-- **Image Inspection Tools**:
-  - Synchronized zoom & pan up to 400%.
-  - 90° Clockwise and Counter-Clockwise rotation.
-  - Image Enhancement: Brightness, Contrast adjustment, and Negative Color Inversion for faint pencil text.
-- **Structured Fields**: Verify and adjust recipe title, yield, prep/cook times, structured ingredients with fractions (`1/8`, `1/4`, `1/2`, `3/4`), step-by-step directions, and categorization tags with automatic SQLite WAL persistence.
-
-### 4. Multi-Format Recipe Export
-- Click **Export** to access the 9-format publishing dialog.
-- Switch tabs to inspect live syntax previews for Plan To Eat CSV, Schema.org JSON-LD, Obsidian Markdown, Cooklang, and Google Docs HTML.
-- Download individual files, heirloom `.docx` Word cookbooks, printable styled PDF documents, or `.paprikarecipes` archives.
-
-### 5. "First Run" Interactive UI Guided Tutorial
-First-time visitors are automatically greeted with an interactive 6-step guided walkthrough overlay. Returning users can restart the tour at any time by clicking the persistent **Tour** button in the header navigation.
-- Use `ArrowRight` / `ArrowLeft` or on-screen buttons to step through the walkthrough.
-- Press `Escape` or click **Skip Tour** to close the walkthrough and save state to `localStorage`.
-
----
-
-## Command Line Interface
-
-RecipeBoxer provides a comprehensive CLI runner:
+### Common CLI & Configuration Options
 
 ```bash
-# Display version information
-recipeboxer --version
+# Bind to a different host/port (e.g., to access from another device on your LAN)
+./run.sh --host 0.0.0.0 --port 8080
 
-# Display help and usage instructions
-recipeboxer --help
-
-# Start server on custom host, port, and default concurrency
-recipeboxer --host 0.0.0.0 --port 8080 --concurrency 8 --log-level info
-
-# Enable auto-reload in development
-recipeboxer --reload
+# Headless batch run with an explicit spend cap and quality profile
+recipeboxer analyze --input ./my-cards --out ./results.json --profile balanced --budget-usd 5.00
 ```
 
----
+Configuration can be set via environment variables or a `.env` file in the repository root:
 
-## Configuration & Environment Variables
-
-| Variable | Default | Description |
+| Variable | Default | Purpose |
 |---|---|---|
-| `GEMINI_API_KEY` | *(optional)* | Google Gemini API key for live multimodal processing |
+| `GEMINI_API_KEY` | *(unset)* | Gemini API key for live card analysis (`RECIPEBOXER_GEMINI_API_KEY` also accepted) |
 | `RECIPEBOXER_API_HOST` | `127.0.0.1` | FastAPI server bind address |
-| `RECIPEBOXER_API_PORT` | `8000` | FastAPI server bind port |
-| `RECIPEBOXER_MAX_CONCURRENCY` | `5` | Maximum concurrent asynchronous ingestion tasks |
-| `RECIPEBOXER_CACHE_DIR` | `.cache/recipeboxer` | Persistent SQLite cache and thumbnail storage directory |
-| `RECIPEBOXER_EXPORT_DIR` | `exports` | Default destination directory for exported recipe archives |
-| `RECIPEBOXER_DEBUG` | `false` | Enable verbose debug logging and traceback output |
-| `RECIPEBOXER_MODEL_FAST` | `gemini-3.7-flash` | Model identifier for visual fingerprinting and screening |
-| `RECIPEBOXER_MODEL_REASONING` | `gemini-3.1-pro` | Model identifier for semantic correlation and extraction |
+| `RECIPEBOXER_API_PORT` | `8000` | FastAPI server port |
+| `RECIPEBOXER_MAX_CONCURRENCY` | `5` | Maximum concurrent ingestion tasks |
+| `RECIPEBOXER_CACHE_DIR` | `.cache/recipeboxer` | SQLite fingerprint cache, session store, and thumbnails |
+| `RECIPEBOXER_EXPORT_DIR` | `exports` | Default output directory for exports |
 
 ---
 
-## Configuration & Troubleshooting FAQ
+## How It Works & Technical Overview
 
-### 1. Pacing API Quotas with Slow-Batch Mode
-**Problem**: Running large collections of recipe cards triggers Google Gemini API rate limits (`429 RESOURCE_EXHAUSTED`).  
-**Solution**: Enable **Slow-Batch Mode** in the Ingestion configuration panel or pass `slow_batch_size: 2` and `slow_batch_interval_seconds: 2.0`. This paces API requests into manageable chunks with pauses between batches.
+Under the hood, RecipeBoxer is a FastAPI + SQLite (WAL) backend paired with a React/TypeScript SPA, running a four-stage digitization pipeline:
 
-### 2. Custom Port Binding & Network Access
-**Problem**: Port 8000 is occupied by another service, or you want to access RecipeBoxer from other devices on your local network.  
-**Solution**: Start RecipeBoxer with custom `--host` and `--port` arguments:
-```bash
-./run.sh --host 0.0.0.0 --port 8888
-# Or via CLI directly:
-recipeboxer --host 0.0.0.0 --port 8888
-```
+1. **Ingestion & Visual Fingerprinting**: Hashes incoming image bytes (SHA-256) to skip previously processed cards, extracts pixel-level substrate cues (CIELAB paper color, ruling lines, ink characteristics, mirrored stain bleed-through), and runs upfront visual fingerprinting and OCR.
+2. **Grouping & Correlation**: Real recipe boxes often use identical index stock across dozens of cards, so raw visual similarity isn't enough. RecipeBoxer weights physical features relative to the whole deck (`DeckBackground` likelihood ratios), scores text and ingredient continuity across card boundaries, verifies candidate sets with bounded LLM calls (`SetVerifier`), and solves a global path cover to propose single cards, multi-part sequences, multi-recipe page splits, and non-recipe distractors.
+3. **HITL Review & Structured Extraction**: The pipeline pauses cooperatively (`asyncio.Event`, no thread locks held) for review in the web UI (or `--auto-approve` in headless runs). Approved sequences proceed through verbatim transcription, Schema v2 structuring, Pydantic validation/repair, and fuzzy grounding checks against the transcript—flagging uncertain words or illegible regions rather than inventing text.
+4. **Export & Packaging**: Serializes verified recipes and cropped/linked scan images across 9 culinary and archival formats or into a `.recipeboxer` archive.
 
-### 3. Resetting SQLite Cache & Session Database
-**Problem**: You want to clear previously cached card scans and session history for a clean run.  
-**Solution**: Remove the `.cache/recipeboxer` directory:
-```bash
-rm -rf .cache/recipeboxer/fingerprints.db*
-# Or on Windows PowerShell:
-Remove-Item -Recurse -Force .cache\recipeboxer\fingerprints.db*
-```
+### Model Defaults & Quality Profiles
 
-### 4. Windows PowerShell Script Execution Policy
-**Problem**: PowerShell blocks running `./setup.ps1` or `./run.ps1` with an execution policy error.  
-**Solution**: Set execution policy for the current process:
-```powershell
-Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
-.\setup.ps1
-```
+RecipeBoxer defaults to **Gemini 4 Hydrogen** (`gemini-4-hydrogen`) for fast visual fingerprinting, grouping, and balanced extraction, and **Gemini 4 Neon** (`gemini-4-neon`) for deep reasoning, judging, and the `best` profile:
+
+- **`economy`**: Uses `gemini-3.5-flash-lite` for fingerprinting/verification and `gemini-4-hydrogen` for transcription/structuring. Best for clean printed cards and clippings.
+- **`balanced`** *(default)*: Uses `gemini-4-hydrogen` across pipeline stages with adaptive thinking and grounding checks. Best for everyday mixed handwritten and typed boxes.
+- **`best`**: Upgrades verification, transcription, structuring, and repair to `gemini-4-neon` with an extended thinking budget and secondary self-consistency reads. Best for faded pencil, damaged cards, and difficult cursive.
+
+All three profiles respect per-run and monthly USD spend caps (`BudgetGuard`) and work with the opt-in `--batch` / Background Batch Mode for 50% lower token pricing.
+
+### Honest Evaluation Philosophy
+
+An October 2026 internal audit found earlier benchmarks were compromised by manifest lookups, filename heuristics (`front`/`back`), and canned fallback recipes. We stripped those out and now enforce six strict anti-cheat invariants (`INV-AC1`–`INV-AC6`) with static AST checks and runtime canaries. All official benchmarks run the production CLI as a black-box subprocess inside a sandboxed `sys.addaudithook` environment, scored offline against `age`-encrypted ground truth. See [docs/EVALS.md](docs/EVALS.md) for the full methodology and current baselines.
 
 ---
 
-## Automated Testing & Quality Assurance
- 
-RecipeBoxer maintains a comprehensive multi-tier test pyramid:
- 
-```bash
-# Run full backend pytest suite (1,530 tests across Tiers 1–5 and challenger suites)
-./test.sh
- 
-# Run frontend Vitest suite (258 tests across 23 test suites)
-cd frontend && npm test -- --run && cd ..
- 
-# Run end-to-end platform integration test suite
-pytest tests/test_e2e_platform.py -v
- 
-# Run Tier 5 adversarial hardening and concurrency tests
-pytest tests/test_tier5_adversarial_hardening.py -v
- 
-# Run empirical challenger sequence correlation tests
-pytest tests/test_challenger_1_full_empirical.py -v
-```
+## Documentation Index
 
-For complete documentation on testing conventions, mock harnesses, and writing new tests, see [**`_agents/TESTING_GUIDELINES.md`**](_agents/TESTING_GUIDELINES.md).
+### User & Architecture Docs (`docs/`)
 
----
+- [docs/USER_GUIDE.md](docs/USER_GUIDE.md) — API key setup, privacy guidance, quality profiles, spend caps, legibility markers, and exporting.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Pipeline stages, `DeckBackground` likelihood ratios, path-cover optimization, `LLMClient` & `BudgetGuard`, and Schema v2.
+- [docs/EVALS.md](docs/EVALS.md) — Corpus tiers (`T0`–`T4`), black-box harness, `age`-encrypted vault, metrics, and honest baselines.
+- [docs/TEST_INFRA.md](docs/TEST_INFRA.md) — Anti-cheat static/canary suites, hermetic key isolation, and test triage.
+- [docs/CI.md](docs/CI.md) — Two-workflow CI evaluation split and maintainer secret setup.
+- [docs/ROADMAP.md](docs/ROADMAP.md) — Completed milestones and active engineering backlog.
 
-## Standalone Binary Packaging
+### Contributor & Developer References
 
-RecipeBoxer packages into self-contained standalone binaries using PyInstaller:
-
-```bash
-# Build standalone binary on macOS / Linux
-./build.sh --binary
-
-# Build standalone executable on Windows
-.\build.ps1 -Binary
-```
-
-The compiled executable is placed in `dist/recipeboxer` (or `dist\recipeboxer.exe`), bundling all backend dependencies, schemas, and pre-compiled React SPA static assets for zero-dependency execution.
+- [CONTRIBUTING.md](CONTRIBUTING.md) — Dev environment, offline/live/score test tiers, anti-cheat rules, and PR workflow.
+- [SCRIPTS.md](SCRIPTS.md) — Cross-platform setup, run, test, and PyInstaller packaging scripts (`build.sh` / `build.ps1`).
+- [_agents/README.md](_agents/README.md) — Fast-orientation index for engineers and coding agents.
+- [_agents/ARCHITECTURE.md](_agents/ARCHITECTURE.md) — Module-by-module backend and React SPA architecture.
+- [_agents/INVARIANTS.md](_agents/INVARIANTS.md) — Non-negotiable architectural and anti-cheat invariants (`INV-AC1`–`INV-AC6`, SQLite WAL, CSV RFC 4180, Archive ZipSlip).
+- [_agents/TESTING_GUIDELINES.md](_agents/TESTING_GUIDELINES.md) — Pytest/Vitest conventions, `ScriptedLLMClient` doubles, and regression checklists.
+- [_agents/EXTENDING_RECIPEBOXER.md](_agents/EXTENDING_RECIPEBOXER.md) — How to add new ingestion sources, prompt branches, and export formats.
 
 ---
 
 ## License
 
-This project is licensed under the terms described in the [LICENSE](LICENSE) file.
+Licensed under the terms in [LICENSE](LICENSE).
