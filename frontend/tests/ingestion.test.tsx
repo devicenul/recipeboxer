@@ -160,7 +160,7 @@ describe('R2: Ingestion Controller & Session Manager', () => {
         />
       );
 
-      const select = screen.getByRole('combobox') as HTMLSelectElement;
+      const select = screen.getByRole('combobox', { name: /Gemini Multimodal Model/i }) as HTMLSelectElement;
       expect(select.value).toBe('gemini-4-hydrogen');
 
       const optionValues = Array.from(select.options).map((o) => o.value);

@@ -17,6 +17,12 @@ export enum IngestionMode {
   SLOW_BATCH = "slow-batch",
 }
 
+export type ScanOrderMode =
+  | "unordered"
+  | "sequential"
+  | "split_stack"
+  | "split_stack_reversed";
+
 export interface ProgressMetrics {
   total_scans: number;
   skipped_cards?: number;
@@ -75,6 +81,8 @@ export interface PipelineStartRequest {
   model?: string;
   thinking_mode?: boolean;
   thinking_budget_tokens?: number;
+  use_batch_api?: boolean;
+  scan_order_mode?: ScanOrderMode;
 }
 
 export interface PipelineStartResponse {

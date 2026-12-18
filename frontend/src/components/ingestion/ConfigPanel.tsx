@@ -1,7 +1,7 @@
 import React from 'react';
-import { Settings2, Cpu, Zap, BrainCircuit, Tag } from 'lucide-react';
+import { Settings2, Cpu, Zap, BrainCircuit, Tag, ArrowUpDown, Clock } from 'lucide-react';
 import { Slider } from '../common/Slider';
-import { IngestionMode, PipelineStartRequest } from '../../types/pipeline';
+import { IngestionMode, PipelineStartRequest, ScanOrderMode } from '../../types/pipeline';
 import { TagManager } from '../recipe/TagManager';
 
 export interface ConfigPanelProps {
@@ -31,11 +31,15 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
         {/* Model Selection */}
         <div className="flex flex-col gap-1.5">
-          <label className="text-xs font-medium text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+          <label
+            htmlFor="gemini_model_select"
+            className="text-xs font-medium text-slate-700 dark:text-slate-300 flex items-center gap-1.5"
+          >
             <Cpu className="w-3.5 h-3.5 text-blue-500" />
             Gemini Multimodal Model
           </label>
           <select
+            id="gemini_model_select"
             value={config.model || 'gemini-4-hydrogen'}
             disabled={disabled}
             onChange={(e) => update({ model: e.target.value })}
@@ -154,6 +158,57 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
             onChange={(val) => update({ thinking_budget_tokens: val })}
           />
         )}
+      </div>
+
+      {/* Scan Order Mode & Background Batch Mode */}
+      <div className="pt-3 border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 md:grid-cols-2 gap-5">
+        <div className="flex flex-col gap-1.5">
+          <label
+            htmlFor="scan_order_mode_select"
+            className="text-xs font-medium text-slate-700 dark:text-slate-300 flex items-center gap-1.5"
+          >
+            <ArrowUpDown className="w-3.5 h-3.5 text-indigo-500" />
+            Scan Order Mode
+          </label>
+          <select
+            id="scan_order_mode_select"
+            value={config.scan_order_mode || 'unordered'}
+            disabled={disabled}
+            onChange={(e) => update({ scan_order_mode: e.target.value as ScanOrderMode })}
+            className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-50"
+          >
+            <option value="unordered">Auto / Unordered</option>
+            <option value="sequential">Sequential (Front → Back)</option>
+            <option value="split_stack">Split Stack (All Fronts, then Backs)</option>
+            <option value="split_stack_reversed">Split Stack Reversed (Flip Stack)</option>
+          </select>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Specify the physical scan order of your card stack to improve front/back pairing accuracy.
+          </p>
+        </div>
+
+        <div className="flex flex-col gap-1.5 justify-center">
+          <div className="flex items-center justify-between">
+            <label
+              htmlFor="use_batch_api_toggle"
+              className="text-xs font-medium text-slate-700 dark:text-slate-300 flex items-center gap-1.5 cursor-pointer"
+            >
+              <Clock className="w-3.5 h-3.5 text-emerald-500" />
+              Save 50% (Background Batch Mode)
+            </label>
+            <input
+              id="use_batch_api_toggle"
+              type="checkbox"
+              checked={!!config.use_batch_api}
+              disabled={disabled}
+              onChange={(e) => update({ use_batch_api: e.target.checked })}
+              className="w-4 h-4 text-emerald-600 rounded cursor-pointer accent-emerald-600"
+            />
+          </div>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            50% lower Gemini API cost using asynchronous background turnaround instead of real-time processing.
+          </p>
+        </div>
       </div>
 
       {/* Batch Default Tags */}
