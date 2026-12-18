@@ -8,9 +8,9 @@ from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Single source of truth model constants (validated and priced in config/pricing.toml)
-DEFAULT_FLASH_MODEL = "gemini-3.8-flash"
+DEFAULT_FLASH_MODEL = "gemini-4-hydrogen"
 DEFAULT_FLASH_LITE_MODEL = "gemini-3.5-flash-lite"
-DEFAULT_PRO_MODEL = "gemini-3.1-pro-preview"
+DEFAULT_PRO_MODEL = "gemini-4-neon"
 DEFAULT_CONSISTENCY_MODEL = "gemini-3.6-flash"
 DEFAULT_EMBEDDING_MODEL = "gemini-embedding-2"
 
@@ -22,7 +22,7 @@ _DEFAULT_PRO = DEFAULT_PRO_MODEL
 # Trade-off note for economy profile:
 # TRANSCRIBE and STRUCTURE require higher OCR fidelity and structured schema synthesis
 # where gemini-3.5-flash-lite demonstrates noticeable quality degradation. Routing those two
-# core extraction stages to gemini-3.8-flash maintains high recipe accuracy while keeping
+# core extraction stages to gemini-4-hydrogen maintains high recipe accuracy while keeping
 # lightweight stages (FINGERPRINT, SET_VERIFY, GROUNDING, REPAIR, JUDGE, MODALITY) on
 # ultra-low-cost gemini-3.5-flash-lite ($0.30/$2.50 per MTok).
 QUALITY_PROFILES: Dict[str, Dict[str, str]] = {

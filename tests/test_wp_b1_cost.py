@@ -28,7 +28,7 @@ from recipeboxer.ai.cost import (
     PriceTable,
     estimate_run_cost,
 )
-from recipeboxer.config import Settings, get_settings
+from recipeboxer.config import DEFAULT_FLASH_MODEL, DEFAULT_PRO_MODEL, Settings, get_settings
 from recipeboxer.models.failures import FailureReason, StageUnavailableError
 from recipeboxer.models.hitl import CardPairApproval, HITLDecision, HitlItemType
 from recipeboxer.models.pipeline import PipelineState
@@ -40,18 +40,22 @@ def test_price_table_load_default_and_schema():
     table = PriceTable.load()
     assert isinstance(table, PriceTable)
     assert table.meta.get("verified_on") not in (None, "", "UNVERIFIED")
+    assert "gemini-4-hydrogen" in table.prices
+    assert "gemini-4-neon" in table.prices
     assert "gemini-3.8-flash" in table.prices
     assert "gemini-3.1-pro-preview" in table.prices
     # Models without a published price must stay unpriced, never "free".
     assert "gemini-3.7-pro" not in table.prices
 
-    flash = table.prices["gemini-3.8-flash"]
+    flash = table.prices[DEFAULT_FLASH_MODEL]
     assert isinstance(flash, ModelPrice)
-    assert flash.model == "gemini-3.8-flash"
+    assert flash.model == DEFAULT_FLASH_MODEL
     assert flash.input_per_mtok > 0 and flash.output_per_mtok > 0
     assert hasattr(flash, "input_per_mtok")
     assert hasattr(flash, "output_per_mtok")
     assert hasattr(flash, "thinking_per_mtok")
+    assert hasattr(flash, "batch_discount")
+    assert flash.batch_discount == pytest.approx(0.5)
     assert hasattr(flash, "context_tier_threshold_tokens")
     assert hasattr(flash, "verified_on")
     assert hasattr(flash, "source_url")
@@ -244,14 +248,14 @@ def test_estimate_run_cost_formula_and_calibration():
     """Validates pre-run cost estimation per REMEDIATION_PLAN.md §7.1 and calibration overrides."""
     prices = PriceTable(
         prices={
-            "gemini-3.8-flash": ModelPrice(
-                model="gemini-3.8-flash",
+            DEFAULT_FLASH_MODEL: ModelPrice(
+                model=DEFAULT_FLASH_MODEL,
                 input_per_mtok=0.50,
                 output_per_mtok=2.00,
                 thinking_per_mtok=2.00,
             ),
-            "gemini-3.1-pro-preview": ModelPrice(
-                model="gemini-3.1-pro-preview",
+            DEFAULT_PRO_MODEL: ModelPrice(
+                model=DEFAULT_PRO_MODEL,
                 input_per_mtok=2.00,
                 output_per_mtok=8.00,
                 thinking_per_mtok=8.00,
