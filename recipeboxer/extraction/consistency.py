@@ -282,48 +282,42 @@ def diff_recipes(
     return disagreements
 
 
-async def self_consistency(
+def should_run_consistency(
+    recipe: Recipe,
+    settings: Any,
+    *,
+    extra_warnings: Optional[Sequence[RecipeWarning]] = None,
+) -> bool:
+    """Returns True when self-consistency verification should execute for this recipe."""
+    profile_params = settings.profile_params() if hasattr(settings, "profile_params") else {}
+    sc_mode = str(profile_params.get("self_consistency", "off")).lower()
+    if sc_mode == "off":
+        return False
+    if sc_mode in ("flagged", "flagged_other_model"):
+        return bool(
+            (hasattr(recipe, "needs_review") and recipe.needs_review())
+            or bool(recipe.warnings)
+            or bool(extra_warnings)
+            or (recipe.confidence is not None and recipe.confidence < 0.80)
+            or getattr(settings, "force_self_consistency", False)
+        )
+    return True
+
+
+def build_consistency_request(
     recipe: Recipe,
     transcript: Transcript,
     faces: Any,
-    llm_client: LLMClient,
     settings: Any,
-) -> Tuple[Recipe, List[RecipeWarning]]:
-    """Performs independent second read and computes field diffs for HITL review.
-
-    Args:
-        recipe: Recipe from primary structuring pass (reading 1).
-        transcript: Verbatim card transcripts.
-        faces: Card face images/paths.
-        llm_client: LLMClient instance.
-        settings: Application settings.
-
-    Returns:
-        Tuple of (Recipe, list of MODEL_DISAGREEMENT warnings).
-    """
+) -> Tuple[Optional[LLMRequest], List[RecipeWarning]]:
+    """Builds the LLMRequest for an independent self-consistency read."""
     profile_params = settings.profile_params() if hasattr(settings, "profile_params") else {}
     sc_mode = str(profile_params.get("self_consistency", "off")).lower()
 
-    if sc_mode == "off":
-        return recipe, []
-
-    # Check whether consistency check should run (flagged mode vs always)
-    is_flagged = bool(
-        (hasattr(recipe, "needs_review") and recipe.needs_review())
-        or bool(recipe.warnings)
-        or (recipe.confidence is not None and recipe.confidence < 0.80)
-        or getattr(settings, "force_self_consistency", False)
-    )
-
-    if sc_mode in ("flagged", "flagged_other_model") and not is_flagged:
-        return recipe, []
-
-    # Configure second independent read
     primary_model = settings.get_stage_model(LLMStage.STRUCTURE)
     temperature = 0.0
 
     if sc_mode in ("flagged_other_model", "other_model"):
-        # Select an alternative model
         prof = (getattr(settings, "quality_profile", "") or "").lower()
         if prof == "balanced":
             second_model = (
@@ -339,11 +333,9 @@ async def self_consistency(
         else:
             second_model = profile_params.get("other_model") or DEFAULT_FLASH_MODEL
     else:
-        # Same model, higher/different temperature
         second_model = primary_model
         temperature = 0.7
 
-    # Build prompt
     prompt_record = get_prompt("consistency_v1")
 
     transcript_parts = []
@@ -360,7 +352,7 @@ async def self_consistency(
         face_parts = _prepare_face_parts(faces)
     except ExtractionUnavailable as unreadable_err:
         logger.warning("Self-consistency skipped due to unreadable face: %s", unreadable_err)
-        return recipe, [
+        return None, [
             RecipeWarning(
                 code="VERIFICATION_SKIPPED",
                 message=f"Self-consistency skipped: {unreadable_err}",
@@ -371,16 +363,17 @@ async def self_consistency(
     parts: List[Union[TextPart, ImagePart]] = [TextPart(text=user_text)]
     parts.extend(face_parts)
 
-    # WP-UP3 timeout handling: the second read is OPTIONAL verification. Give each attempt a
-    # realistic budget (it carries images + transcripts and may run on a different model), cap
-    # attempts at 2 and bound total wall-clock, instead of 4 escalating STRUCTURE timeouts.
     try:
         base_timeout = float(settings.get_stage_timeout(LLMStage.STRUCTURE))
     except Exception:
         base_timeout = 90.0
     sc_timeout_s = max(60.0, 1.5 * base_timeout)
     sc_max_attempts = 2
-    sc_overall_cap_s = sc_timeout_s * (1.0 + 1.25) + 15.0
+    thinking_budget = profile_params.get("thinking_budget_structure")
+    max_output_tokens = max(
+        int(profile_params.get("max_output_tokens", 8192)),
+        (int(thinking_budget) if thinking_budget is not None else 0) + 8192,
+    )
 
     request = LLMRequest(
         stage=LLMStage.STRUCTURE,
@@ -389,28 +382,19 @@ async def self_consistency(
         parts=parts,
         response_model=RecipeStructureResponse,
         temperature=temperature,
+        thinking_budget=thinking_budget,
+        max_output_tokens=max_output_tokens,
         timeout_s=sc_timeout_s,
         metadata={"consistency_mode": sc_mode, "secondary_read": True, "max_attempts": sc_max_attempts},
     )
+    return request, []
 
-    try:
-        response = await asyncio.wait_for(llm_client.generate(request), timeout=sc_overall_cap_s)
-    except BudgetExceeded:
-        raise
-    except Exception as exc:
-        if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
-            msg = f"TIMEOUT: second read exceeded {sc_overall_cap_s:.0f}s overall cap"
-        else:
-            msg = str(exc).strip() or type(exc).__name__
-        logger.warning("Self-consistency second read failed: %s", msg)
-        return recipe, [
-            RecipeWarning(
-                code="VERIFICATION_SKIPPED",
-                message=f"Self-consistency second read failed: {msg}",
-                field_path="consistency",
-            )
-        ]
 
+def apply_consistency_response(
+    recipe: Recipe,
+    response: Any,
+) -> Tuple[Recipe, List[RecipeWarning]]:
+    """Parses a self-consistency response and attaches MODEL_DISAGREEMENT warnings."""
     second_recipe: Optional[Recipe] = None
     if response.parsed and isinstance(response.parsed, RecipeStructureResponse):
         second_recipe = response.parsed.to_recipe()
@@ -444,17 +428,11 @@ async def self_consistency(
             )
         ]
 
-
-    # Compute field-level diff
     disagreements = diff_recipes(recipe, second_recipe)
 
     if not disagreements:
-        # Agreement is evidence, but NOT a confidence value: WP-UP3 removed the former hard-coded
-        # 0.85 + 0.10 boost (a fabricated prior, INV-AC4). Recipe.confidence is only ever set by the
-        # evidence (headless scores recipes via recipeboxer.correlation.linkmodel.recipe_confidence).
         logger.info("Self-consistency readings agree (no MODEL_DISAGREEMENT warnings)")
     else:
-        # Disagreements found: attach warnings with both readings; never silently pick
         recipe.warnings.extend(disagreements)
         logger.info(
             "Self-consistency generated %d MODEL_DISAGREEMENT warning(s)",
@@ -464,7 +442,48 @@ async def self_consistency(
     return recipe, disagreements
 
 
+async def self_consistency(
+    recipe: Recipe,
+    transcript: Transcript,
+    faces: Any,
+    llm_client: LLMClient,
+    settings: Any,
+) -> Tuple[Recipe, List[RecipeWarning]]:
+    """Performs independent second read and computes field diffs for HITL review."""
+    if not should_run_consistency(recipe, settings):
+        return recipe, []
+
+    request, early_warnings = build_consistency_request(recipe, transcript, faces, settings)
+    if request is None:
+        return recipe, early_warnings
+
+    sc_overall_cap_s = float(request.timeout_s or 90.0) * (1.0 + 1.25) + 15.0
+
+    try:
+        response = await asyncio.wait_for(llm_client.generate(request), timeout=sc_overall_cap_s)
+    except BudgetExceeded:
+        raise
+    except Exception as exc:
+        if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
+            msg = f"TIMEOUT: second read exceeded {sc_overall_cap_s:.0f}s overall cap"
+        else:
+            msg = str(exc).strip() or type(exc).__name__
+        logger.warning("Self-consistency second read failed: %s", msg)
+        return recipe, [
+            RecipeWarning(
+                code="VERIFICATION_SKIPPED",
+                message=f"Self-consistency second read failed: {msg}",
+                field_path="consistency",
+            )
+        ]
+
+    return apply_consistency_response(recipe, response)
+
+
 __all__ = [
     "diff_recipes",
+    "should_run_consistency",
+    "build_consistency_request",
+    "apply_consistency_response",
     "self_consistency",
 ]

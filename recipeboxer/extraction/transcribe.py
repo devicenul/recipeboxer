@@ -141,15 +141,13 @@ def compute_transcribe_thinking_budget(
     if configured_budget == -1:
         # Dynamic / adaptive mode (e.g. Balanced profile)
         # Allocate thinking tokens for handwriting, mixed media, or contrast-enhanced faces
-        is_difficult = (
-            prompt_id in (PROMPT_HANDWRITTEN, PROMPT_MIXED)
-            or any(getattr(f, "is_enhanced", False) for f in faces)
-        )
-        if is_difficult:
+        if any(getattr(f, "is_enhanced", False) for f in faces):
             return 1024
-        return None
+        if prompt_id in (PROMPT_HANDWRITTEN, PROMPT_MIXED):
+            return 512
+        return 0
 
-    return None
+    return 0
 
 
 def _extract_markers_from_text(
@@ -173,27 +171,14 @@ def _extract_markers_from_text(
             crossed_out.append(match.group(1).strip())
 
 
-async def transcribe(
-    faces: list[PreparedFace],
-    llm_client: LLMClient,
+def build_transcribe_request(
+    faces: Sequence[PreparedFace],
     settings: Settings,
     modality_hint: Optional[str] = None,
-) -> Transcript:
-    """Transcribes an ordered list of prepared card faces into a Transcript.
-
-    Args:
-        faces: Ordered list of PreparedFace instances for the recipe.
-        llm_client: Production or test LLMClient instance.
-        settings: Application Settings containing profile and model configurations.
-        modality_hint: Optional modality classification hint (from fingerprint or router).
-
-    Returns:
-        Transcript containing per-face transcripts and prompt/model provenance.
-
-    Raises:
-        BudgetExceeded: If budget cap is reached (must propagate immediately).
-        ExtractionUnavailable: If LLM call fails, input is invalid, or parsing fails.
-    """
+    *,
+    target_recipe_label: Optional[str] = None,
+) -> tuple[LLMRequest, PromptRecord, str]:
+    """Constructs the LLMRequest, PromptRecord, and model name for Stage 5 transcription."""
     if not faces:
         raise ExtractionUnavailable(
             "No prepared card faces provided for transcription.",
@@ -201,34 +186,32 @@ async def transcribe(
             retryable=False,
         )
 
-    # 1. Resolve modality prompt template from registry
     prompt_id = resolve_transcribe_prompt_id(modality_hint=modality_hint, faces=faces)
     try:
         prompt_record: PromptRecord = get_prompt(prompt_id)
     except KeyError:
-        # Fallback to handwritten if specific prompt not found
         prompt_record = get_prompt(PROMPT_HANDWRITTEN)
         prompt_id = prompt_record.id
 
-    # 2. Determine model and thinking budget
     model = settings.get_stage_model(LLMStage.TRANSCRIBE)
     thinking_budget = compute_transcribe_thinking_budget(settings, prompt_id, faces)
     timeout_s = settings.get_stage_timeout(LLMStage.TRANSCRIBE)
-    # Dynamic scaling for thinking tokens and multiple faces (WP-SCALE Task 5)
     timeout_s = max(timeout_s, 90.0 + (thinking_budget or 0) * 0.05 + len(faces) * 20.0)
     max_output_tokens = max(8192, (thinking_budget or 0) + 4096)
 
-    # 3. Build multimodal LLM parts with neutral labels
-    parts: List[Union[TextPart, ImagePart]] = [
-        TextPart(
-            text=(
-                f"Transcribe each of the {len(faces)} recipe card faces strictly verbatim in order. "
-                "Preserve all original line breaks, archaic spellings, illegible markers [illegible: reason], "
-                "and crossed out markers [crossed out: text]."
-            )
+    prompt_instr = (
+        f"Transcribe each of the {len(faces)} recipe card faces strictly verbatim in order. "
+        "Preserve all original line breaks, archaic spellings, illegible markers [illegible: reason], "
+        "and crossed out markers [crossed out: text]."
+    )
+    if target_recipe_label and target_recipe_label.strip():
+        clean_label = target_recipe_label.strip()
+        prompt_instr += (
+            f' Focus ONLY on the recipe titled/labeled "{clean_label}" and ignore any other '
+            "recipes or fragments visible at the edges."
         )
-    ]
 
+    parts: List[Union[TextPart, ImagePart]] = [TextPart(text=prompt_instr)]
     for face in faces:
         parts.append(
             ImagePart(
@@ -238,7 +221,10 @@ async def transcribe(
             )
         )
 
-    # 4. Formulate request
+    meta: Dict[str, Any] = {"n_faces": len(faces), "prompt_id": prompt_id}
+    if target_recipe_label and target_recipe_label.strip():
+        meta["target_recipe_label"] = target_recipe_label.strip()
+
     request = LLMRequest(
         stage=LLMStage.TRANSCRIBE,
         model=model,
@@ -249,42 +235,17 @@ async def transcribe(
         thinking_budget=thinking_budget,
         max_output_tokens=max_output_tokens,
         timeout_s=timeout_s,
-        metadata={"n_faces": len(faces), "prompt_id": prompt_id},
+        metadata=meta,
     )
+    return request, prompt_record, model
 
-    # 5. Execute generation with error handling
-    try:
-        # WP-UP4: one extra stage-level retry (with backoff) on an empty/blank model response.
-        from recipeboxer.extraction.repair import generate_with_empty_retry
 
-        response = await generate_with_empty_retry(llm_client, request)
-    except BudgetExceeded:
-        # BudgetExceeded must ALWAYS propagate without swallowing
-        raise
-    except StageUnavailableError as exc:
-        if isinstance(exc, ExtractionUnavailable):
-            raise
-        raise ExtractionUnavailable(
-            str(exc),
-            reason=exc.reason,
-            card_ids=exc.card_ids,
-            retryable=exc.retryable,
-            details=exc.details,
-        ) from exc
-    except Exception as exc:
-        reason = (
-            FailureReason.TIMEOUT
-            if isinstance(exc, (asyncio.TimeoutError, TimeoutError))
-            or "timeout" in str(exc).lower()
-            else FailureReason.MODEL_UNAVAILABLE
-        )
-        raise ExtractionUnavailable(
-            f"Transcription call failed: {exc}",
-            reason=reason,
-            details={"error": str(exc)},
-        ) from exc
-
-    # 6. Parse structured response
+def parse_transcribe_response(
+    response: Any,
+    prompt_record: PromptRecord,
+    fallback_model: str,
+) -> Transcript:
+    """Parses an LLMResponse into a normalized multi-face Transcript."""
     raw_faces: List[FaceTranscript] = []
     embedded_recipe = None
     if response.parsed is not None:
@@ -333,10 +294,8 @@ async def transcribe(
             reason=FailureReason.INVALID_RESPONSE,
         )
 
-    # 7. Normalize face indexes and extract fallback markers
     normalized_faces: List[FaceTranscript] = []
     for idx, face_item in enumerate(raw_faces):
-        # Ensure face_index matches sequence position if unset or invalid
         effective_idx = face_item.face_index if face_item.face_index is not None and face_item.face_index >= 0 else idx
         _extract_markers_from_text(face_item.text, face_item.illegible_spans, face_item.crossed_out)
         normalized_faces.append(
@@ -350,12 +309,11 @@ async def transcribe(
             )
         )
 
-    # Ensure sorted by face_index
     normalized_faces.sort(key=lambda f: f.face_index)
 
     transcript_obj = Transcript(
         faces=normalized_faces,
-        model=response.model or model,
+        model=response.model or fallback_model,
         prompt_id=prompt_record.id,
         prompt_version=prompt_record.version,
     )
@@ -364,12 +322,62 @@ async def transcribe(
     return transcript_obj
 
 
+async def transcribe(
+    faces: list[PreparedFace],
+    llm_client: LLMClient,
+    settings: Settings,
+    modality_hint: Optional[str] = None,
+    *,
+    target_recipe_label: Optional[str] = None,
+) -> Transcript:
+    """Transcribes an ordered list of prepared card faces into a Transcript."""
+    request, prompt_record, model = build_transcribe_request(
+        faces=faces,
+        settings=settings,
+        modality_hint=modality_hint,
+        target_recipe_label=target_recipe_label,
+    )
+
+    try:
+        from recipeboxer.extraction.repair import generate_with_empty_retry
+
+        response = await generate_with_empty_retry(llm_client, request)
+    except BudgetExceeded:
+        raise
+    except StageUnavailableError as exc:
+        if isinstance(exc, ExtractionUnavailable):
+            raise
+        raise ExtractionUnavailable(
+            str(exc),
+            reason=exc.reason,
+            card_ids=exc.card_ids,
+            retryable=exc.retryable,
+            details=exc.details,
+        ) from exc
+    except Exception as exc:
+        reason = (
+            FailureReason.TIMEOUT
+            if isinstance(exc, (asyncio.TimeoutError, TimeoutError))
+            or "timeout" in str(exc).lower()
+            else FailureReason.MODEL_UNAVAILABLE
+        )
+        raise ExtractionUnavailable(
+            f"Transcription call failed: {exc}",
+            reason=reason,
+            details={"error": str(exc)},
+        ) from exc
+
+    return parse_transcribe_response(response, prompt_record, model)
+
+
 __all__ = [
     "FaceTranscript",
     "FaceTranscriptList",
     "Transcript",
     "resolve_transcribe_prompt_id",
     "compute_transcribe_thinking_budget",
+    "build_transcribe_request",
+    "parse_transcribe_response",
     "transcribe",
     "PROMPT_HANDWRITTEN",
     "PROMPT_TYPED",

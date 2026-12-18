@@ -103,6 +103,12 @@ async def validate_and_repair(
         )
 
         model_name = settings.get_stage_model(LLMStage.REPAIR)
+        profile_params = settings.profile_params() if hasattr(settings, "profile_params") else {}
+        thinking_budget = profile_params.get("thinking_budget_repair")
+        max_output_tokens = max(
+            int(profile_params.get("max_output_tokens", 8192)),
+            (int(thinking_budget) if thinking_budget is not None else 0) + 8192,
+        )
         request = LLMRequest(
             stage=LLMStage.REPAIR,
             model=model_name,
@@ -110,6 +116,8 @@ async def validate_and_repair(
             parts=[TextPart(text=user_content)],
             response_model=RecipeStructureResponse,
             temperature=0.0,
+            thinking_budget=thinking_budget,
+            max_output_tokens=max_output_tokens,
             metadata={"repair_round": round_idx},
         )
 

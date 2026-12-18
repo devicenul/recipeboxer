@@ -188,6 +188,9 @@ def _format_fingerprint_text(
     return "\n".join(lines)
 
 
+TEXT_FIRST_MIN_OCR_CONF = 0.80
+
+
 def _can_use_text_first(fps: Sequence[VisualFingerprint]) -> bool:
     """True when every card face has a clean upfront transcript eligible for text-only SetVerifier."""
     if not fps:
@@ -199,7 +202,7 @@ def _can_use_text_first(fps: Sequence[VisualFingerprint]) -> bool:
         if getattr(fp, "illegible_spans", None):
             return False
         ocr_conf = getattr(fp, "ocr_confidence", None)
-        if ocr_conf is not None and ocr_conf < 0.85:
+        if ocr_conf is not None and ocr_conf < TEXT_FIRST_MIN_OCR_CONF:
             return False
     return True
 
@@ -468,6 +471,9 @@ class SetVerifier:
                 if cand_bytes:
                     parts.append(ImagePart(data=cand_bytes, label=cand_lbl))
 
+        thinking_budget = self.settings.profile_params().get("thinking_budget_set_verify")
+        max_output_tokens = max(4096, (int(thinking_budget) if thinking_budget is not None else 0) + 2048)
+
         return LLMRequest(
             stage=LLMStage.SET_VERIFY,
             model=self.model_name,
@@ -475,6 +481,8 @@ class SetVerifier:
             parts=parts,
             response_model=SetVerificationResponse,
             temperature=0.1,
+            thinking_budget=thinking_budget,
+            max_output_tokens=max_output_tokens,
             metadata={
                 "anchor_card_id": anchor.card_id,
                 "k": len(candidates),

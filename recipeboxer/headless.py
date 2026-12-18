@@ -25,7 +25,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Union
 
 from PIL import Image
 
-from recipeboxer.agent.orchestrator import ConcurrentGroupingEngine, RecipeBoxerAgent
+from recipeboxer.agent.orchestrator import ConcurrentGroupingEngine, RecipeBoxerAgent, build_auto_approvals
 from recipeboxer.agent.session import PipelineSession
 from recipeboxer.ai.client import (
     ImagePart,
@@ -163,10 +163,15 @@ class _LedgerRecordingClient(LLMClient):
         requests: Sequence[LLMRequest],
         *,
         max_concurrency: Optional[int] = None,
+        allow_partial_errors: bool = False,
         **kwargs: Any,
-    ) -> List[LLMResponse[Any]]:
+    ) -> List[Any]:
         if not self.use_batch_api:
-            return await super().generate_batch(requests, max_concurrency=max_concurrency)
+            return await super().generate_batch(
+                requests,
+                max_concurrency=max_concurrency,
+                allow_partial_errors=allow_partial_errors,
+            )
 
         guard = getattr(self._ledger, "guard", None)
         if guard is not None and hasattr(guard, "check_before_batch"):
@@ -181,9 +186,22 @@ class _LedgerRecordingClient(LLMClient):
                 n_requests=len(requests),
             )
 
-        resps = await self._inner.generate_batch(requests, max_concurrency=max_concurrency, **kwargs)
+        import inspect
+        inner_kwargs = dict(kwargs)
+        try:
+            sig = inspect.signature(self._inner.generate_batch)
+            if "allow_partial_errors" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            ):
+                inner_kwargs["allow_partial_errors"] = allow_partial_errors
+        except (TypeError, ValueError):
+            pass
+
+        resps = await self._inner.generate_batch(requests, max_concurrency=max_concurrency, **inner_kwargs)
         if self._ledger is not None and hasattr(self._ledger, "record"):
             for req, resp in zip(requests, resps):
+                if isinstance(resp, Exception):
+                    continue
                 self._ledger.record(
                     stage=req.stage,
                     model=resp.model or req.model,
@@ -308,13 +326,18 @@ async def run_headless_analysis(
         raise FileNotFoundError(f"Input directory does not exist: {input_path}")
 
     eff_settings = settings or get_settings()
+    settings_updates: Dict[str, Any] = {}
+    if settings is None and profile and getattr(eff_settings, "quality_profile", None) != profile:
+        settings_updates["quality_profile"] = profile
     eff_use_batch = (
         bool(use_batch_api)
         if use_batch_api is not None
         else bool(getattr(eff_settings, "use_batch_api", False))
     )
-    if use_batch_api is not None and hasattr(eff_settings, "model_copy"):
-        eff_settings = eff_settings.model_copy(update={"use_batch_api": eff_use_batch})
+    if use_batch_api is not None:
+        settings_updates["use_batch_api"] = eff_use_batch
+    if settings_updates and hasattr(eff_settings, "model_copy"):
+        eff_settings = eff_settings.model_copy(update=settings_updates)
 
     # Load PriceTable and configure CostLedger with BudgetGuard
     price_path = getattr(eff_settings, "pricing_path", None)
@@ -397,7 +420,6 @@ async def run_headless_analysis(
             session.mock_client = recording_client
             session.grouping_engine = grouping_engine
             session.extractor = vis_extractor
-            session.recipe_extractor_fn = rec_extractor.extract
             agent_kwargs["visual_extractor"] = vis_extractor
             agent_kwargs["semantic_verifier"] = sem_verifier
             agent_kwargs["pairing_optimizer"] = pairing_opt
@@ -433,7 +455,6 @@ async def run_headless_analysis(
         grouping_engine = ConcurrentGroupingEngine()
         session.extractor = vis_extractor
         session.grouping_engine = grouping_engine
-        session.recipe_extractor_fn = rec_extractor.extract
         agent_kwargs["visual_extractor"] = vis_extractor
         agent_kwargs["semantic_verifier"] = sem_verifier
         agent_kwargs["pairing_optimizer"] = pairing_opt
@@ -505,6 +526,10 @@ async def run_headless_analysis(
                             "thinking_tokens": rc.usage.thinking_tokens,
                             "latency_ms": rc.latency_ms,
                             "attempts": rc.attempts,
+                            "is_batch": bool(
+                                getattr(rc, "is_batch", False)
+                                or (getattr(rc, "metadata", None) or {}).get("is_batch", False)
+                            ),
                             **({"cost_usd": float(getattr(rc, "cost_usd", 0.0))} if getattr(rc, "cost_usd", None) is not None else {}),
                         }
                         for rc in ledger.get_records()
@@ -551,14 +576,23 @@ async def run_headless_analysis(
                         session.cancel()
                         break
                     elif auto_approve:
-                        approvals = [
-                            CardPairApproval(
-                                proposal_id=p.proposal_id,
-                                card_ids=p.ordered_card_ids,
-                                decision=HITLDecision.APPROVE,
-                            )
-                            for p in session.proposals
-                        ]
+                        approvals, skipped_card_ids = build_auto_approvals(
+                            session.proposals, session.fingerprints
+                        )
+                        approved_cids = {cid for app in approvals for cid in app.ordered_card_ids}
+                        existing_unmatched = set(session.unmatched_card_ids)
+                        existing_unassigned = {
+                            getattr(fp, "card_id", None) for fp in session.unassigned_cards
+                        }
+                        for cid in skipped_card_ids:
+                            if cid in approved_cids:
+                                continue
+                            if cid not in existing_unmatched:
+                                session.unmatched_card_ids.append(cid)
+                                existing_unmatched.add(cid)
+                            if cid in session.fingerprints and cid not in existing_unassigned:
+                                session.unassigned_cards.append(session.fingerprints[cid])
+                                existing_unassigned.add(cid)
                         try:
                             session.resume_with_approvals(approvals)
                         except Exception:
@@ -653,11 +687,19 @@ async def run_headless_analysis(
         for it in session.hitl_queue
     )
 
+    all_proposals_rejected = bool(session.proposals) and all(
+        str(getattr(p, "recommended_action", "") or "").strip().upper() in ("LIKELY_REJECT", "REJECT")
+        for p in session.proposals
+    )
     if is_budget_exceeded:
         status = "budget_exceeded"
     elif is_no_live_model:
         status = "no_live_model"
-    elif session.state == PipelineState.FAILED or (len(valid_recipes) == 0 and len(session.cards) > 0):
+    elif session.state == PipelineState.FAILED or (
+        len(valid_recipes) == 0
+        and len(session.cards) > 0
+        and not (session.state == PipelineState.COMPLETED and not failures_out and all_proposals_rejected)
+    ):
         status = "failed"
     elif len(failures_out) > 0:
         status = "partial"
@@ -745,6 +787,10 @@ async def run_headless_analysis(
             "thinking_tokens": r.usage.thinking_tokens,
             "latency_ms": r.latency_ms,
             "attempts": r.attempts,
+            "is_batch": bool(
+                getattr(r, "is_batch", False)
+                or (getattr(r, "metadata", None) or {}).get("is_batch", False)
+            ),
         }
         cost = getattr(r, "cost_usd", None) or r.metadata.get("cost_usd")
         if cost is not None:

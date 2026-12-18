@@ -240,8 +240,14 @@ class GeminiBatchRunner:
         requests: Sequence[LLMRequest],
         *,
         on_job_created: Optional[Callable[[str, List[str]], Any]] = None,
-    ) -> List[LLMResponse[Any]]:
-        """Submits requests to Gemini Batch API, polls to completion, and returns ordered LLMResponses."""
+        allow_partial_errors: bool = False,
+    ) -> List[Any]:
+        """Submits requests to Gemini Batch API, polls to completion, and returns ordered LLMResponses.
+
+        When ``allow_partial_errors`` is True, per-item errors (failed items, missing payloads, or
+        parse/schema errors) are returned as Exception instances in their corresponding slots instead
+        of aborting the entire batch.
+        """
         if not requests:
             return []
 
@@ -253,13 +259,14 @@ class GeminiBatchRunner:
         for idx, req in enumerate(requests):
             grouped.setdefault(req.model, []).append((idx, req))
 
-        ordered_responses: List[Optional[LLMResponse[Any]]] = [None] * len(requests)
+        ordered_responses: List[Optional[Any]] = [None] * len(requests)
         for model_name, indexed_reqs in grouped.items():
             sub_requests = [r for _, r in indexed_reqs]
             sub_responses = await self._run_single_model_batch(
                 model_name=model_name,
                 requests=sub_requests,
                 on_job_created=eff_callback,
+                allow_partial_errors=allow_partial_errors,
             )
             for (orig_idx, _), resp in zip(indexed_reqs, sub_responses):
                 ordered_responses[orig_idx] = resp
@@ -272,7 +279,8 @@ class GeminiBatchRunner:
         model_name: str,
         requests: Sequence[LLMRequest],
         on_job_created: Optional[Callable[[str, List[str]], Any]],
-    ) -> List[LLMResponse[Any]]:
+        allow_partial_errors: bool = False,
+    ) -> List[Any]:
         from google.genai import types
 
         start_time = time.monotonic()
@@ -333,42 +341,70 @@ class GeminiBatchRunner:
         raw_items = await self._extract_job_items(job, requests[0])
         matched_items = self._align_responses(raw_items, request_ids, requests[0])
 
-        results: List[LLMResponse[Any]] = []
+        results: List[Any] = []
         for req, item in zip(requests, matched_items):
             err = item.get("error") if isinstance(item, dict) else getattr(item, "error", None)
             if err is not None:
                 err_msg = err.get("message") if isinstance(err, dict) else getattr(err, "message", str(err))
-                raise create_stage_error(
+                item_exc = create_stage_error(
                     req.stage,
                     f"Batch item failed: {err_msg}",
                     reason=FailureReason.MODEL_UNAVAILABLE,
                     retryable=True,
                     details={"job_name": job_name, "error": str(err)},
                 )
+                if allow_partial_errors:
+                    results.append(item_exc)
+                    continue
+                raise item_exc
 
             raw_resp = item.get("response") if isinstance(item, dict) else getattr(item, "response", None)
             if raw_resp is None:
-                raise create_stage_error(
+                missing_exc = create_stage_error(
                     req.stage,
                     f"Batch item missing response payload in job '{job_name}'",
                     reason=FailureReason.INVALID_RESPONSE,
                     details={"job_name": job_name},
                 )
+                if allow_partial_errors:
+                    results.append(missing_exc)
+                    continue
+                raise missing_exc
 
             req_fp = req.compute_fingerprint()
-            llm_resp = _parse_single_response(req, raw_resp, per_item_latency_ms, req_fp)
-            if self.ledger is not None:
-                self.ledger.record(
-                    stage=req.stage,
-                    model=req.model,
-                    usage=llm_resp.usage,
-                    latency_ms=per_item_latency_ms,
-                    request_fingerprint=req_fp,
-                    attempts=llm_resp.attempts,
-                    metadata=req.metadata,
-                    is_batch=True,
-                )
-            results.append(llm_resp)
+            if allow_partial_errors:
+                raw_usage = extract_usage_tokens(raw_resp)
+                if self.ledger is not None:
+                    self.ledger.record(
+                        stage=req.stage,
+                        model=req.model,
+                        usage=raw_usage,
+                        latency_ms=per_item_latency_ms,
+                        request_fingerprint=req_fp,
+                        attempts=1,
+                        metadata=req.metadata,
+                        is_batch=True,
+                    )
+                try:
+                    llm_resp = _parse_single_response(req, raw_resp, per_item_latency_ms, req_fp)
+                except Exception as parse_exc:
+                    results.append(parse_exc)
+                    continue
+                results.append(llm_resp)
+            else:
+                llm_resp = _parse_single_response(req, raw_resp, per_item_latency_ms, req_fp)
+                if self.ledger is not None:
+                    self.ledger.record(
+                        stage=req.stage,
+                        model=req.model,
+                        usage=llm_resp.usage,
+                        latency_ms=per_item_latency_ms,
+                        request_fingerprint=req_fp,
+                        attempts=llm_resp.attempts,
+                        metadata=req.metadata,
+                        is_batch=True,
+                    )
+                results.append(llm_resp)
 
         return results
 

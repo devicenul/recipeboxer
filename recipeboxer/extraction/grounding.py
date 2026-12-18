@@ -332,6 +332,8 @@ async def ground(
         )
 
         model_name = settings.get_stage_model(LLMStage.GROUNDING)
+        profile_params = settings.profile_params() if hasattr(settings, "profile_params") else {}
+        thinking_budget = profile_params.get("thinking_budget_grounding")
         request = LLMRequest(
             stage=LLMStage.GROUNDING,
             model=model_name,
@@ -339,6 +341,7 @@ async def ground(
             parts=[TextPart(text=user_content)],
             response_model=GroundingBatchResponse,
             temperature=0.0,
+            thinking_budget=thinking_budget,
         )
 
         try:

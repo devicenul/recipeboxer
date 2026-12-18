@@ -441,12 +441,21 @@ class GeminiRecipeExtractor:
                         retryable=False,
                     )
 
+            precomputed_fps = {
+                item.card_id: item
+                for item in cards_list
+                if isinstance(item, VisualFingerprint) and getattr(item, "card_id", None)
+            }
             pipeline = ExtractionPipeline(
                 llm_client=effective_client,
                 settings=self.settings,
             )
             try:
-                result = await pipeline.run(face_paths, modality_hint=modality_hint)
+                result = await pipeline.run(
+                    face_paths,
+                    modality_hint=modality_hint,
+                    precomputed_fingerprints=precomputed_fps or None,
+                )
             except StageUnavailableError as exc:
                 if not exc.card_ids and ordered_card_ids:
                     exc.card_ids = ordered_card_ids

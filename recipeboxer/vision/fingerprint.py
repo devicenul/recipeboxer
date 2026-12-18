@@ -367,7 +367,13 @@ def _map_payload_to_fingerprint(
 
     raw_ft = data.get("full_transcript")
     full_transcript = raw_ft if isinstance(raw_ft, str) and raw_ft.strip() else None
-    illegible_spans = [str(s).strip() for s in (data.get("illegible_spans") or []) if str(s).strip()]
+    _span_placeholders = frozenset({"none", "n/a", "nil", "null", "-"})
+    illegible_spans = [
+        s.strip()
+        for raw_s in (data.get("illegible_spans") or [])
+        for s in (str(raw_s),)
+        if s.strip() and s.strip().lower() not in _span_placeholders
+    ]
     margin_notes = [str(s).strip() for s in (data.get("margin_notes") or []) if str(s).strip()]
     raw_ocr_conf = data.get("ocr_confidence")
     ocr_confidence = max(0.0, min(1.0, float(raw_ocr_conf))) if raw_ocr_conf is not None else None
@@ -544,6 +550,8 @@ class GeminiVisualExtractor:
         """Constructs an LLMRequest for Stage 2 visual fingerprinting."""
         prompt_record = get_prompt("fingerprint_v2")
         model = self.settings.get_stage_model(LLMStage.FINGERPRINT)
+        thinking_budget = self.settings.profile_params().get("thinking_budget_fingerprint")
+        max_output_tokens = max(4096, (int(thinking_budget) if thinking_budget is not None else 0) + 4096)
         parts: List[Union[TextPart, ImagePart]] = [
             TextPart(text="Analyze the provided recipe card image and extract a complete visual fingerprint."),
         ]
@@ -556,6 +564,8 @@ class GeminiVisualExtractor:
             parts=parts,
             response_model=FingerprintV2Response,
             temperature=0.0,
+            thinking_budget=thinking_budget,
+            max_output_tokens=max_output_tokens,
         )
 
     @staticmethod

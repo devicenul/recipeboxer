@@ -248,7 +248,8 @@ class LLMClient(ABC):
         requests: Sequence[LLMRequest],
         *,
         max_concurrency: Optional[int] = None,
-    ) -> List[LLMResponse[Any]]:
+        allow_partial_errors: bool = False,
+    ) -> List[Any]:
         """Executes a batch of LLM requests with bounded realtime concurrency fallback."""
         if not requests:
             return []
@@ -259,9 +260,17 @@ class LLMClient(ABC):
             bound = 8
         sem = asyncio.Semaphore(bound)
 
-        async def _run_one(req: LLMRequest) -> LLMResponse[Any]:
+        async def _run_one(req: LLMRequest) -> Any:
             async with sem:
-                return await self.generate(req)
+                if not allow_partial_errors:
+                    return await self.generate(req)
+                try:
+                    return await self.generate(req)
+                except Exception as exc:
+                    from recipeboxer.models.failures import BudgetExceeded
+                    if isinstance(exc, BudgetExceeded):
+                        raise
+                    return exc
 
         return list(await asyncio.gather(*(_run_one(r) for r in requests)))
 
@@ -722,12 +731,17 @@ class GenAIClient(LLMClient):
         *,
         max_concurrency: Optional[int] = None,
         on_job_created: Optional[Any] = None,
-    ) -> List[LLMResponse[Any]]:
+        allow_partial_errors: bool = False,
+    ) -> List[Any]:
         """Executes requests via GeminiBatchRunner when use_batch_api=True, else bounded realtime concurrency."""
         if not requests:
             return []
         if not self.use_batch_api:
-            return await super().generate_batch(requests, max_concurrency=max_concurrency)
+            return await super().generate_batch(
+                requests,
+                max_concurrency=max_concurrency,
+                allow_partial_errors=allow_partial_errors,
+            )
 
         eff_guard = self.guard
         if eff_guard is None and hasattr(self.ledger, "guard"):
@@ -759,6 +773,7 @@ class GenAIClient(LLMClient):
         return await runner.run_batch(
             requests,
             on_job_created=on_job_created if on_job_created is not None else self._on_job_created,
+            allow_partial_errors=allow_partial_errors,
         )
 
     async def list_available_models(self) -> List[str]:

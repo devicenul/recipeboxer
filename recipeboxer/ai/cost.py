@@ -393,6 +393,7 @@ class CostLedger(UsageLedger):
                             "thinking_tokens": item.get("thinking_tokens", 0),
                             "latency_ms": item.get("latency_ms", 0.0),
                             "attempts": item.get("attempts", 1),
+                            "is_batch": bool(item.get("is_batch", False)),
                         }
                         if "cost_usd" in item:
                             call_entry["cost_usd"] = float(item["cost_usd"])
@@ -461,13 +462,22 @@ class CostLedger(UsageLedger):
         """Produces a breakdown snapshot of token and USD spend by stage and model."""
         by_stage: Dict[str, Dict[str, Any]] = {}
         by_model: Dict[str, Dict[str, Any]] = {}
+        batch_calls = 0
+        realtime_calls = 0
 
         for r in self._records:
+            is_batch = bool(getattr(r, "is_batch", False) or r.metadata.get("is_batch", False))
+            if is_batch:
+                batch_calls += 1
+            else:
+                realtime_calls += 1
             # Stage aggregation
             s_entry = by_stage.setdefault(
                 r.stage,
                 {
                     "calls": 0,
+                    "batch_calls": 0,
+                    "realtime_calls": 0,
                     "usd": 0.0,
                     "unpriced_calls": 0,
                     "input_tokens": 0,
@@ -478,6 +488,10 @@ class CostLedger(UsageLedger):
                 },
             )
             s_entry["calls"] += 1
+            if is_batch:
+                s_entry["batch_calls"] += 1
+            else:
+                s_entry["realtime_calls"] += 1
             cost = getattr(r, "cost_usd", None) or r.metadata.get("cost_usd")
             if cost is not None:
                 s_entry["usd"] += float(cost)
@@ -517,6 +531,8 @@ class CostLedger(UsageLedger):
         return {
             "total_calls": self.calls,
             "calls": self.calls,
+            "batch_calls": batch_calls,
+            "realtime_calls": realtime_calls,
             "total_usd": round(self.total_usd, 6),
             "unpriced_calls": self.unpriced_calls,
             "total_tokens": self.total_tokens,

@@ -198,6 +198,9 @@ def _postprocess_recipe(
     return recipe
 
 
+CLEAN_TRANSCRIPT_MIN_CONF = 0.80
+
+
 def _is_transcript_clean(transcript: Transcript) -> bool:
     """True when all transcript faces have non-empty text, zero [illegible] spans, and high confidence."""
     if not transcript or not transcript.faces:
@@ -210,38 +213,20 @@ def _is_transcript_clean(transcript: Transcript) -> bool:
             return False
         if "[illegible" in text.lower():
             return False
-        if face.confidence is not None and face.confidence < 0.85:
+        if face.confidence is not None and face.confidence < CLEAN_TRANSCRIPT_MIN_CONF:
             return False
     return True
 
 
-async def structure(
+def build_structure_request(
     transcript: Transcript,
-    faces: list[PreparedFace],
-    llm_client: LLMClient,
+    faces: Sequence[PreparedFace],
     settings: Settings,
     *,
     attach_images: Optional[bool] = None,
-) -> Recipe:
-    """Structures recipe transcript and card faces into Recipe Schema v2.
-
-    Args:
-        transcript: Verbatim multi-face transcript produced by transcribe().
-        faces: Ordered list of PreparedFace instances.
-        llm_client: Production or test LLMClient instance.
-        settings: Application Settings.
-        attach_images: Explicit override for attaching face images. When None (default),
-            omits redundant image re-attachment when the transcript is clean (no [illegible]
-            spans and confidence >= 0.85) and quality_profile != "best".
-
-    Returns:
-        Structured Recipe v2 model with section continuity, verbatim original_text,
-        and proper legibility and title inference flags.
-
-    Raises:
-        BudgetExceeded: If budget cap is reached.
-        ExtractionUnavailable: If LLM call or schema validation fails.
-    """
+    target_recipe_label: Optional[str] = None,
+) -> tuple[LLMRequest, PromptRecord]:
+    """Builds the LLMRequest and PromptRecord for Stage 5 recipe structuring."""
     if not transcript or not transcript.faces:
         raise ExtractionUnavailable(
             "No transcript faces provided for recipe structuring.",
@@ -249,7 +234,6 @@ async def structure(
             retryable=False,
         )
 
-    # 1. Load structure prompt template
     try:
         prompt_record: PromptRecord = get_prompt(PROMPT_STRUCTURE)
     except KeyError:
@@ -261,14 +245,15 @@ async def structure(
 
     model = settings.get_stage_model(LLMStage.STRUCTURE)
     timeout_s = settings.get_stage_timeout(LLMStage.STRUCTURE)
-
-    # 2. Build parts: formatted transcripts + card face images with neutral labels
     transcript_text = _format_transcript_text(transcript)
 
-    # Scale timeout and max_output_tokens dynamically for long transcripts (WP-SCALE Task 5)
     timeout_s = max(timeout_s, 60.0 + (len(transcript_text) // 500) * 15.0 + len(faces) * 15.0)
     profile_params = settings.profile_params()
-    max_output_tokens = profile_params.get("max_output_tokens", 8192)
+    thinking_budget = profile_params.get("thinking_budget_structure")
+    max_output_tokens = max(
+        int(profile_params.get("max_output_tokens", 8192)),
+        (int(thinking_budget) if thinking_budget is not None else 0) + 8192,
+    )
 
     if attach_images is not None:
         should_attach_images = bool(attach_images)
@@ -276,16 +261,20 @@ async def structure(
         is_best_profile = (settings.quality_profile or "").lower() == "best"
         should_attach_images = is_best_profile or not _is_transcript_clean(transcript)
 
-    parts: List[Union[TextPart, ImagePart]] = [
-        TextPart(
-            text=(
-                "Structure the following recipe card transcript into Recipe Schema v2. "
-                "Adhere to all schema constraints: never invent quantities (missing amounts must be null), "
-                "preserve verbatim original_text, set accurate source_face indices, "
-                "isolate clipping and margin noise into notes, and set title_is_inferred accurately.\n\n"
-                f"{transcript_text}"
-            )
+    prompt_header = (
+        "Structure the following recipe card transcript into Recipe Schema v2. "
+        "Adhere to all schema constraints: never invent quantities (missing amounts must be null), "
+        "preserve verbatim original_text, set accurate source_face indices, "
+        "isolate clipping and margin noise into notes, and set title_is_inferred accurately."
+    )
+    if target_recipe_label and target_recipe_label.strip():
+        clean_label = target_recipe_label.strip()
+        prompt_header += (
+            f' Extract ONLY the recipe titled/labeled "{clean_label}" and ignore any adjacent recipes.'
         )
+
+    parts: List[Union[TextPart, ImagePart]] = [
+        TextPart(text=f"{prompt_header}\n\n{transcript_text}")
     ]
 
     if should_attach_images:
@@ -298,7 +287,15 @@ async def structure(
                 )
             )
 
-    # 3. Formulate request
+    meta: Dict[str, Any] = {
+        "n_faces": len(faces),
+        "transcript_model": transcript.model,
+        "transcript_prompt_id": transcript.prompt_id,
+        "images_attached": should_attach_images,
+    }
+    if target_recipe_label and target_recipe_label.strip():
+        meta["target_recipe_label"] = target_recipe_label.strip()
+
     request = LLMRequest(
         stage=LLMStage.STRUCTURE,
         model=model,
@@ -306,28 +303,80 @@ async def structure(
         parts=parts,
         response_model=RecipeStructureResponse,
         temperature=0.0,
+        thinking_budget=thinking_budget,
         max_output_tokens=max_output_tokens,
         timeout_s=timeout_s,
-        metadata={
-            "n_faces": len(faces),
-            "transcript_model": transcript.model,
-            "transcript_prompt_id": transcript.prompt_id,
-            "images_attached": should_attach_images,
-        },
+        metadata=meta,
+    )
+    return request, prompt_record
+
+
+async def parse_structure_response(
+    response: Optional[Any],
+    transcript: Transcript,
+    n_faces: int,
+    llm_client: LLMClient,
+    settings: Settings,
+) -> Recipe:
+    """Parses and post-processes an LLMResponse into a validated Recipe."""
+    recipe: Optional[Recipe] = None
+    if response is not None and response.parsed is not None:
+        if isinstance(response.parsed, RecipeStructureResponse):
+            recipe = response.parsed.to_recipe()
+        elif isinstance(response.parsed, Recipe):
+            recipe = response.parsed
+        elif isinstance(response.parsed, dict):
+            try:
+                recipe = RecipeStructureResponse.model_validate(response.parsed).to_recipe()
+            except Exception:
+                recipe = Recipe.model_validate(response.parsed)
+    elif response is not None and response.raw_text:
+        try:
+            from recipeboxer.extraction.repair import validate_and_repair
+            repaired = await validate_and_repair(response.raw_text, llm_client, settings)
+            recipe = repaired
+        except Exception as parse_err:
+            raise ExtractionUnavailable(
+                f"Failed to parse structured recipe schema: {parse_err}",
+                reason=FailureReason.SCHEMA_VALIDATION,
+                details={"raw_text": response.raw_text[:500]},
+            ) from parse_err
+
+    if recipe is None:
+        raise ExtractionUnavailable(
+            "Structuring pass did not yield a valid Recipe model.",
+            reason=FailureReason.SCHEMA_VALIDATION,
+        )
+
+    return _postprocess_recipe(recipe, transcript, n_faces)
+
+
+async def structure(
+    transcript: Transcript,
+    faces: list[PreparedFace],
+    llm_client: LLMClient,
+    settings: Settings,
+    *,
+    attach_images: Optional[bool] = None,
+    target_recipe_label: Optional[str] = None,
+) -> Recipe:
+    """Structures recipe transcript and card faces into Recipe Schema v2."""
+    request, _prompt_record = build_structure_request(
+        transcript=transcript,
+        faces=faces,
+        settings=settings,
+        attach_images=attach_images,
+        target_recipe_label=target_recipe_label,
     )
 
-    # 4. Execute generation with error handling and repair loop on parse errors
-    response: Optional[LLMResponse] = None
+    response: Optional[Any] = None
     try:
-        # WP-UP4: one extra stage-level retry (with backoff) on an empty/blank model response.
         from recipeboxer.extraction.repair import generate_with_empty_retry
 
         response = await generate_with_empty_retry(llm_client, request)
     except BudgetExceeded:
-        # BudgetExceeded must ALWAYS propagate without swallowing
         raise
     except StageUnavailableError as exc:
-        # Check if error contains raw text that can be repaired (WP-SCALE Task 5)
         raw_text_payload = exc.details.get("raw_text") if exc.details else None
         if raw_text_payload and exc.reason in (FailureReason.INVALID_RESPONSE, FailureReason.SCHEMA_VALIDATION):
             try:
@@ -359,41 +408,13 @@ async def structure(
             details={"error": str(exc)},
         ) from exc
 
-    # 5. Extract and validate Recipe instance
-    recipe: Optional[Recipe] = None
-    if response is not None and response.parsed is not None:
-        if isinstance(response.parsed, RecipeStructureResponse):
-            recipe = response.parsed.to_recipe()
-        elif isinstance(response.parsed, Recipe):
-            recipe = response.parsed
-        elif isinstance(response.parsed, dict):
-            try:
-                recipe = RecipeStructureResponse.model_validate(response.parsed).to_recipe()
-            except Exception:
-                recipe = Recipe.model_validate(response.parsed)
-    elif response is not None and response.raw_text:
-        try:
-            from recipeboxer.extraction.repair import validate_and_repair
-            repaired = await validate_and_repair(response.raw_text, llm_client, settings)
-            recipe = repaired
-        except Exception as parse_err:
-            raise ExtractionUnavailable(
-                f"Failed to parse structured recipe schema: {parse_err}",
-                reason=FailureReason.SCHEMA_VALIDATION,
-                details={"raw_text": response.raw_text[:500]},
-            ) from parse_err
-
-    if recipe is None:
-        raise ExtractionUnavailable(
-            "Structuring pass did not yield a valid Recipe model.",
-            reason=FailureReason.SCHEMA_VALIDATION,
-        )
-
-    # 6. Postprocess and enforce schema invariants
-    return _postprocess_recipe(recipe, transcript, len(faces))
+    return await parse_structure_response(response, transcript, len(faces), llm_client, settings)
 
 
 __all__ = [
+    "CLEAN_TRANSCRIPT_MIN_CONF",
+    "build_structure_request",
+    "parse_structure_response",
     "structure",
     "PROMPT_STRUCTURE",
 ]

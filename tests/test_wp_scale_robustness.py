@@ -74,8 +74,8 @@ def test_transcribe_and_structure_timeout_scaling():
 
     face = MagicMock(is_enhanced=False)
 
-    assert compute_transcribe_thinking_budget(s_econ, PROMPT_HANDWRITTEN, [face]) is None
-    assert compute_transcribe_thinking_budget(s_bal, PROMPT_HANDWRITTEN, [face]) == 1024
+    assert compute_transcribe_thinking_budget(s_econ, PROMPT_HANDWRITTEN, [face]) == 0
+    assert compute_transcribe_thinking_budget(s_bal, PROMPT_HANDWRITTEN, [face]) == 512
     assert compute_transcribe_thinking_budget(s_best, PROMPT_HANDWRITTEN, [face]) == 2048
 
 

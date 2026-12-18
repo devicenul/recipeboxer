@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 import time
 import uuid
@@ -26,12 +27,13 @@ from recipeboxer.correlation.background import DeckBackground
 from recipeboxer.correlation.calibration import DEFAULT_CALIBRATION_PATH, LinkCalibrator
 from recipeboxer.correlation.content import completeness_prior
 from recipeboxer.correlation.evidence import compute_raw_features
+from recipeboxer.correlation.guards import is_likely_reject
 from recipeboxer.correlation.optimizer import PairingOptimizer, path_cover
 from recipeboxer.correlation.screening import top_k_candidates
 from recipeboxer.correlation.semantic import GeminiSemanticVerifier, SetVerifier
 from recipeboxer.exporter.plan_to_eat import PlanToEatExporter
 from recipeboxer.extraction.extractor import RecipeExtractor
-from recipeboxer.extraction.pipeline import ExtractionPipeline
+from recipeboxer.extraction.pipeline import ExtractionBatchItem, ExtractionPipeline
 from recipeboxer.ingestion.runner import (
     IngestionConfig,
     IngestionMode,
@@ -111,6 +113,149 @@ def _claim_key_for_card(
     if not rid and bbox_key is None:
         return (card_id, None, None)
     return (card_id, rid, bbox_key)
+
+
+def _valid_auto_split_regions(
+    fp: Optional[VisualFingerprint],
+    *,
+    max_regions: int = 8,
+) -> List[CardRegion]:
+    """Returns validated split CardRegions for a multi-recipe card in auto-approve mode."""
+    if fp is None or getattr(fp, "contains_multiple_recipes", False) is not True:
+        return []
+    if is_likely_reject(fp) or getattr(fp, "degraded", False) is True:
+        return []
+
+    card_id = getattr(fp, "card_id", "") or ""
+    raw_regions = getattr(fp, "proposed_regions", None) or []
+
+    valid_bbox_regions: List[CardRegion] = []
+    seen_bboxes: set[Tuple[float, float, float, float]] = set()
+    seen_ids: set[str] = set()
+
+    for idx, reg in enumerate(raw_regions):
+        bbox = getattr(reg, "bbox", None)
+        if bbox is None or len(bbox) != 4:
+            continue
+        try:
+            ymin, xmin, ymax, xmax = (float(v) for v in bbox)
+        except (TypeError, ValueError):
+            continue
+        if not all(math.isfinite(v) for v in (ymin, xmin, ymax, xmax)):
+            continue
+        if not (0.0 <= ymin < ymax <= 1.0 and 0.0 <= xmin < xmax <= 1.0):
+            continue
+        if (ymax - ymin) < 0.05 or (xmax - xmin) < 0.05:
+            continue
+        bbox_key = (round(ymin, 2), round(xmin, 2), round(ymax, 2), round(xmax, 2))
+        if bbox_key in seen_bboxes:
+            continue
+        seen_bboxes.add(bbox_key)
+
+        base_rid = (getattr(reg, "region_id", None) or "").strip() or f"{card_id}_reg_{len(valid_bbox_regions) + 1}"
+        rid = base_rid
+        suffix = 2
+        while rid in seen_ids:
+            rid = f"{base_rid}_{suffix}"
+            suffix += 1
+        seen_ids.add(rid)
+
+        label = getattr(reg, "label", None)
+        label_clean = str(label).strip() if label and str(label).strip() else None
+        valid_bbox_regions.append(
+            CardRegion(
+                region_id=rid,
+                parent_card_id=card_id,
+                bbox=(ymin, xmin, ymax, xmax),
+                label=label_clean,
+                role=getattr(reg, "role", None),
+            )
+        )
+        if len(valid_bbox_regions) >= max_regions:
+            break
+
+    if len(valid_bbox_regions) >= 2:
+        return valid_bbox_regions
+
+    # Fallback: title-scoped splits when bbox proposals are absent or insufficient
+    raw_titles = getattr(fp, "visible_titles", None) or []
+    dedup_titles: List[str] = []
+    seen_titles: set[str] = set()
+    for t in raw_titles:
+        t_clean = str(t).strip()
+        if t_clean and t_clean.lower() not in seen_titles:
+            seen_titles.add(t_clean.lower())
+            dedup_titles.append(t_clean)
+            if len(dedup_titles) >= min(max_regions, 6):
+                break
+
+    if len(dedup_titles) >= 2:
+        return [
+            CardRegion(
+                region_id=f"{card_id}_title_{idx + 1}",
+                parent_card_id=card_id,
+                bbox=None,
+                label=title,
+            )
+            for idx, title in enumerate(dedup_titles)
+        ]
+
+    return []
+
+
+def build_auto_approvals(
+    proposals: Sequence[CorrelationProposal],
+    fingerprints: Dict[str, VisualFingerprint],
+) -> Tuple[List[CardPairApproval], List[str]]:
+    """Builds Stage 4 auto-approvals, skipping LIKELY_REJECT/REJECT and splitting multi-recipe pages."""
+    approvals: List[CardPairApproval] = []
+    skipped_card_ids: List[str] = []
+
+    for p in proposals:
+        action = str(getattr(p, "recommended_action", "") or "").strip().upper()
+        cids = list(getattr(p, "ordered_card_ids", None) or [])
+        if action in ("LIKELY_REJECT", "REJECT"):
+            for cid in cids:
+                if cid not in skipped_card_ids:
+                    skipped_card_ids.append(cid)
+            continue
+
+        explicit_regions = _coerce_approval_regions(p)
+        if explicit_regions:
+            approvals.append(
+                CardPairApproval(
+                    proposal_id=p.proposal_id,
+                    card_ids=cids,
+                    decision=HITLDecision.APPROVE,
+                    regions=explicit_regions,
+                )
+            )
+            continue
+
+        if len(cids) == 1:
+            fp = fingerprints.get(cids[0])
+            split_regions = _valid_auto_split_regions(fp)
+            if len(split_regions) >= 2:
+                for idx, reg in enumerate(split_regions):
+                    approvals.append(
+                        CardPairApproval(
+                            proposal_id=f"{p.proposal_id}_reg_{idx + 1}",
+                            card_ids=[cids[0]],
+                            decision=HITLDecision.APPROVE,
+                            regions=[reg],
+                        )
+                    )
+                continue
+
+        approvals.append(
+            CardPairApproval(
+                proposal_id=p.proposal_id,
+                card_ids=cids,
+                decision=HITLDecision.APPROVE,
+            )
+        )
+
+    return approvals, skipped_card_ids
 
 
 class ConcurrentGroupingEngine(GroupingEngine):
@@ -839,15 +984,39 @@ class RecipeBoxerAgent:
 
             if session.proposals:
                 if auto_approve:
-                    session.approvals = [
-                        CardPairApproval(
-                            proposal_id=p.proposal_id,
-                            card_ids=p.ordered_card_ids,
-                            decision=HITLDecision.APPROVE,
-                            regions=list(getattr(p, "regions", None) or []),
+                    approvals, skipped_card_ids = build_auto_approvals(
+                        session.proposals, session.fingerprints
+                    )
+                    session.approvals = approvals
+                    approved_cids = {cid for app in approvals for cid in app.ordered_card_ids}
+                    existing_unmatched = set(session.unmatched_card_ids)
+                    existing_unassigned = {
+                        getattr(fp, "card_id", None) for fp in session.unassigned_cards
+                    }
+                    skipped_unassigned = 0
+                    for cid in skipped_card_ids:
+                        if cid in approved_cids:
+                            continue
+                        skipped_unassigned += 1
+                        if cid not in existing_unmatched:
+                            session.unmatched_card_ids.append(cid)
+                            existing_unmatched.add(cid)
+                        if cid in session.fingerprints and cid not in existing_unassigned:
+                            session.unassigned_cards.append(session.fingerprints[cid])
+                            existing_unassigned.add(cid)
+                    auto_split_cards = len(
+                        {
+                            app.ordered_card_ids[0]
+                            for app in approvals
+                            if getattr(app, "regions", None) and len(app.ordered_card_ids) == 1
+                        }
+                    )
+                    if skipped_unassigned or auto_split_cards:
+                        logger.info(
+                            f"[{session.session_id}] Stage 4 auto-approve: {len(approvals)} approvals "
+                            f"(skipped {skipped_unassigned} LIKELY_REJECT/REJECT card(s), "
+                            f"auto-split {auto_split_cards} multi-recipe card(s))."
                         )
-                        for p in session.proposals
-                    ]
                     session.progress_metrics.approved = len(session.approvals)
                     session.state = PipelineState.EXTRACTING
                 else:
@@ -937,6 +1106,82 @@ class RecipeBoxerAgent:
 
                 extracted_slots: List[Optional[Union[RecipeSchema, FailedRecipe]]] = [None] * len(approvals_list)
 
+                def _finalize_extracted_recipe(
+                    recipe: RecipeSchema,
+                    ordered_card_ids: List[str],
+                    ordered_fps: List[VisualFingerprint],
+                    approval_regions: List[CardRegion],
+                ) -> RecipeSchema:
+                    recipe.card_ids = ordered_card_ids if ordered_card_ids else [fp.card_id for fp in ordered_fps]
+                    recipe.image_urls = [
+                        f"/api/cards/{cid}/image?session_id={session.session_id}"
+                        for cid in recipe.card_ids
+                    ]
+                    if approval_regions:
+                        recipe.card_regions = list(approval_regions)
+
+                    session_tags: List[str] = []
+                    cfg = session.config
+                    if hasattr(cfg, "default_tags") and cfg.default_tags:
+                        session_tags = list(cfg.default_tags)
+                    elif isinstance(cfg, dict) and cfg.get("default_tags"):
+                        dt = cfg["default_tags"]
+                        if isinstance(dt, list):
+                            session_tags = [str(t).strip() for t in dt if str(t).strip()]
+                        elif isinstance(dt, str):
+                            session_tags = [t.strip() for t in dt.split(",") if t.strip()]
+                    elif hasattr(session, "ingestion_config") and session.ingestion_config and session.ingestion_config.default_tags:
+                        session_tags = list(session.ingestion_config.default_tags)
+
+                    if session_tags:
+                        combined_tags = list(session_tags) + list(recipe.tags or [])
+                        recipe.tags = RecipeSchema.clean_and_deduplicate_tags(combined_tags)
+                    return recipe
+
+                def _make_failed_slot(
+                    ordered_card_ids: List[str],
+                    proposal_id: str,
+                    fail: StageFailure,
+                    message: str,
+                    *,
+                    description: str,
+                ) -> FailedRecipe:
+                    session.add_failure(fail)
+                    session.enqueue_hitl_failure(
+                        stage=PipelineStage.EXTRACTION,
+                        card_ids=ordered_card_ids,
+                        proposal_id=proposal_id,
+                        failure=fail,
+                        message=message,
+                    )
+                    return FailedRecipe(
+                        recipe_id=f"rec_failed_{uuid.uuid4().hex[:8]}",
+                        title=f"Extraction Failed ({', '.join(ordered_card_ids)})",
+                        description=description,
+                        card_ids=ordered_card_ids,
+                        image_urls=[
+                            f"/api/cards/{cid}/image?session_id={session.session_id}"
+                            for cid in ordered_card_ids
+                        ],
+                        status="FAILED",
+                        failure=fail,
+                    )
+
+                def _notify_and_update_metrics(idx: int) -> None:
+                    if extracted_slots[idx] is not None:
+                        on_ext = getattr(session, "on_recipe_extracted", None)
+                        if callable(on_ext):
+                            try:
+                                on_ext(extracted_slots[idx])
+                            except Exception as cb_exc:
+                                logger.warning(f"Error in on_recipe_extracted callback: {cb_exc}")
+                    session.progress_metrics.extracted = sum(
+                        1 for r in extracted_slots if r is not None and getattr(r, "status", None) != "FAILED"
+                    )
+                    session.progress_metrics.failed_extractions = sum(
+                        1 for r in extracted_slots if r is not None and getattr(r, "status", None) == "FAILED"
+                    )
+
                 async def _process_single_approval(idx: int, approval: Any) -> None:
                     if session.is_cancelled:
                         return
@@ -981,34 +1226,10 @@ class RecipeBoxerAgent:
                                 **extract_kwargs,
                             )
                             if recipe:
-                                recipe.card_ids = ordered_card_ids if ordered_card_ids else [fp.card_id for fp in ordered_fps]
-                                recipe.image_urls = [
-                                    f"/api/cards/{cid}/image?session_id={session.session_id}"
-                                    for cid in recipe.card_ids
-                                ]
-                                if approval_regions:
-                                    recipe.card_regions = list(approval_regions)
-
-                                session_tags: List[str] = []
-                                cfg = session.config
-                                if hasattr(cfg, "default_tags") and cfg.default_tags:
-                                    session_tags = list(cfg.default_tags)
-                                elif isinstance(cfg, dict) and cfg.get("default_tags"):
-                                    dt = cfg["default_tags"]
-                                    if isinstance(dt, list):
-                                        session_tags = [str(t).strip() for t in dt if str(t).strip()]
-                                    elif isinstance(dt, str):
-                                        session_tags = [t.strip() for t in dt.split(",") if t.strip()]
-                                elif hasattr(session, "ingestion_config") and session.ingestion_config and session.ingestion_config.default_tags:
-                                    session_tags = list(session.ingestion_config.default_tags)
-
-                                if session_tags:
-                                    combined_tags = list(session_tags) + list(recipe.tags or [])
-                                    recipe.tags = RecipeSchema.clean_and_deduplicate_tags(combined_tags)
-
-                                extracted_slots[idx] = recipe
+                                extracted_slots[idx] = _finalize_extracted_recipe(
+                                    recipe, ordered_card_ids, ordered_fps, approval_regions
+                                )
                             else:
-                                # Recipe extraction returned None -> StageFailure
                                 fail = StageFailure(
                                     stage=PipelineStage.EXTRACTION,
                                     reason=FailureReason.INVALID_RESPONSE,
@@ -1018,27 +1239,13 @@ class RecipeBoxerAgent:
                                     retryable=True,
                                     details={"card_ids": ordered_card_ids, "proposal_id": approval.proposal_id},
                                 )
-                                session.add_failure(fail)
-                                session.enqueue_hitl_failure(
-                                    stage=PipelineStage.EXTRACTION,
-                                    card_ids=ordered_card_ids,
-                                    proposal_id=approval.proposal_id,
-                                    failure=fail,
-                                    message=f"Recipe extraction returned empty for {ordered_card_ids}",
-                                )
-                                failed_recipe = FailedRecipe(
-                                    recipe_id=f"rec_failed_{uuid.uuid4().hex[:8]}",
-                                    title=f"Extraction Failed ({', '.join(ordered_card_ids)})",
+                                extracted_slots[idx] = _make_failed_slot(
+                                    ordered_card_ids,
+                                    approval.proposal_id,
+                                    fail,
+                                    f"Recipe extraction returned empty for {ordered_card_ids}",
                                     description=f"Recipe extraction returned empty for cards: {ordered_card_ids}",
-                                    card_ids=ordered_card_ids,
-                                    image_urls=[
-                                        f"/api/cards/{cid}/image?session_id={session.session_id}"
-                                        for cid in ordered_card_ids
-                                    ],
-                                    status="FAILED",
-                                    failure=fail,
                                 )
-                                extracted_slots[idx] = failed_recipe
                         except BudgetExceeded as be:
                             logger.warning(
                                 f"[{session.session_id}] Budget exceeded during recipe extraction for {ordered_card_ids}: {be}"
@@ -1062,17 +1269,15 @@ class RecipeBoxerAgent:
                                 session.state = PipelineState.CANCELLED
                                 session.end_time = time.monotonic()
                                 return
-                            # If resumed with raised cap, retry this recipe extraction
                             try:
                                 recipe = await self._extract_single_recipe(
                                     session,
                                     **extract_kwargs,
                                 )
                                 if recipe:
-                                    recipe.card_ids = ordered_card_ids if ordered_card_ids else [fp.card_id for fp in ordered_fps]
-                                    if approval_regions:
-                                        recipe.card_regions = list(approval_regions)
-                                    extracted_slots[idx] = recipe
+                                    extracted_slots[idx] = _finalize_extracted_recipe(
+                                        recipe, ordered_card_ids, ordered_fps, approval_regions
+                                    )
                             except Exception as retry_exc:
                                 logger.error(f"Retry extraction failed after budget resume: {retry_exc}")
                         except Exception as exc:
@@ -1093,46 +1298,171 @@ class RecipeBoxerAgent:
                                     retryable=True,
                                     details={"card_ids": ordered_card_ids, "proposal_id": approval.proposal_id},
                                 )
-                            session.add_failure(fail)
-                            session.enqueue_hitl_failure(
-                                stage=PipelineStage.EXTRACTION,
-                                card_ids=ordered_card_ids,
-                                proposal_id=approval.proposal_id,
-                                failure=fail,
-                                message=f"Recipe extraction failed for {ordered_card_ids}: {str(exc)}",
-                            )
-                            failed_recipe = FailedRecipe(
-                                recipe_id=f"rec_failed_{uuid.uuid4().hex[:8]}",
-                                title=f"Extraction Failed ({', '.join(ordered_card_ids)})",
+                            extracted_slots[idx] = _make_failed_slot(
+                                ordered_card_ids,
+                                approval.proposal_id,
+                                fail,
+                                f"Recipe extraction failed for {ordered_card_ids}: {str(exc)}",
                                 description=f"Recipe extraction failed: {str(exc)}",
-                                card_ids=ordered_card_ids,
-                                image_urls=[
-                                    f"/api/cards/{cid}/image?session_id={session.session_id}"
-                                    for cid in ordered_card_ids
-                                ],
-                                status="FAILED",
-                                failure=fail,
                             )
-                            extracted_slots[idx] = failed_recipe
 
-                        # Call incremental extraction hook if configured on session
-                        if extracted_slots[idx] is not None:
-                            on_ext = getattr(session, "on_recipe_extracted", None)
-                            if callable(on_ext):
-                                try:
-                                    on_ext(extracted_slots[idx])
-                                except Exception as cb_exc:
-                                    logger.warning(f"Error in on_recipe_extracted callback: {cb_exc}")
+                        _notify_and_update_metrics(idx)
 
-                        # Update metrics
-                        session.progress_metrics.extracted = sum(
-                            1 for r in extracted_slots if r is not None and getattr(r, "status", None) != "FAILED"
+                ext_override = getattr(session, "extractor", None)
+                has_custom_extractor = (
+                    bool(session.recipe_extractor_fn)
+                    or (
+                        ext_override is not None
+                        and not isinstance(ext_override, (LLMClient, GeminiVisualExtractor))
+                        and (
+                            hasattr(ext_override, "extract_cards")
+                            or hasattr(ext_override, "extract")
+                            or hasattr(ext_override, "extract_recipe")
+                            or callable(ext_override)
                         )
-                        session.progress_metrics.failed_extractions = sum(
-                            1 for r in extracted_slots if r is not None and getattr(r, "status", None) == "FAILED"
-                        )
+                    )
+                    or (type(self.recipe_extractor) is not RecipeExtractor)
+                )
+                stage5_client = None if has_custom_extractor else self._resolve_stage5_llm_client(session)
+                use_stage5_batch = bool(
+                    not has_custom_extractor
+                    and isinstance(stage5_client, LLMClient)
+                    and getattr(stage5_client, "use_batch_api", False) is True
+                    and approvals_list
+                )
 
-                await asyncio.gather(*[_process_single_approval(idx, app) for idx, app in enumerate(approvals_list)])
+                batch_meta: List[Tuple[int, Any, List[str], List[VisualFingerprint], List[CardRegion], ExtractionBatchItem]] = []
+                fallback_indices: List[int] = []
+                if use_stage5_batch:
+                    for idx, approval in enumerate(approvals_list):
+                        if approval.decision == HITLDecision.REJECT or getattr(approval, "is_rejected", False):
+                            continue
+                        ordered_card_ids = list(
+                            getattr(approval, "ordered_card_ids", None)
+                            or getattr(approval, "card_ids", None)
+                            or []
+                        )
+                        ordered_fps = [
+                            session.fingerprints[cid]
+                            for cid in ordered_card_ids
+                            if cid in session.fingerprints
+                        ]
+                        if not ordered_fps:
+                            logger.warning(
+                                f"[{session.session_id}] Missing cards for approval '{approval.proposal_id}' in fingerprints."
+                            )
+                            continue
+                        fps_with_paths = [fp for fp in ordered_fps if getattr(fp, "image_path", None)]
+                        face_paths = [Path(fp.image_path) for fp in fps_with_paths]
+                        if (
+                            len(face_paths) != len(ordered_fps)
+                            or not all(p.exists() and p.is_file() for p in face_paths)
+                        ):
+                            fallback_indices.append(idx)
+                            continue
+
+                        approval_regions = _coerce_approval_regions(approval)
+                        precomputed_fps = dict(getattr(session, "fingerprints", None) or {})
+                        for fp in ordered_fps:
+                            if getattr(fp, "card_id", None):
+                                precomputed_fps[fp.card_id] = fp
+                        modality_hint = next(
+                            (fp.script_descriptor for fp in ordered_fps if getattr(fp, "script_descriptor", None)),
+                            None,
+                        )
+                        region_bboxes: Optional[List[Optional[Tuple[float, float, float, float]]]] = None
+                        target_recipe_label: Optional[str] = None
+                        if approval_regions:
+                            region_bboxes = []
+                            for fp in fps_with_paths:
+                                reg = _find_region_for_card(approval_regions, fp.card_id, len(fps_with_paths))
+                                region_bboxes.append(reg.bbox if reg is not None else None)
+                            labels = [
+                                str(r.label).strip()
+                                for r in approval_regions
+                                if getattr(r, "label", None) and str(r.label).strip()
+                            ]
+                            if labels:
+                                target_recipe_label = labels[0]
+
+                        b_item = ExtractionBatchItem(
+                            face_paths=face_paths,
+                            modality_hint=modality_hint,
+                            precomputed_fingerprints=precomputed_fps,
+                            region_bboxes=region_bboxes,
+                            target_recipe_label=target_recipe_label,
+                            card_ids=ordered_card_ids,
+                        )
+                        batch_meta.append((idx, approval, ordered_card_ids, ordered_fps, approval_regions, b_item))
+
+                if use_stage5_batch and batch_meta:
+                    eff_settings = getattr(self.recipe_extractor, "settings", None) or session.settings
+                    pipeline = ExtractionPipeline(llm_client=stage5_client, settings=eff_settings)
+                    try:
+                        batch_results = await pipeline.run_batch([entry[5] for entry in batch_meta])
+                        for (idx, approval, ordered_card_ids, ordered_fps, approval_regions, _b_item), res in zip(
+                            batch_meta, batch_results
+                        ):
+                            if isinstance(res, Exception):
+                                logger.error(
+                                    f"[{session.session_id}] Recipe batch extraction failed for {ordered_card_ids}: {res}"
+                                )
+                                session.errors.append(f"Extraction failed for {ordered_card_ids}: {str(res)}")
+                                if isinstance(res, StageUnavailableError):
+                                    fail = res.to_failure(proposal_id=approval.proposal_id)
+                                else:
+                                    fail = StageFailure(
+                                        stage=PipelineStage.EXTRACTION,
+                                        reason=FailureReason.TIMEOUT if "timeout" in str(res).lower() else FailureReason.UNKNOWN,
+                                        message=str(res),
+                                        card_ids=ordered_card_ids,
+                                        proposal_id=approval.proposal_id,
+                                        retryable=True,
+                                        details={"card_ids": ordered_card_ids, "proposal_id": approval.proposal_id},
+                                    )
+                                extracted_slots[idx] = _make_failed_slot(
+                                    ordered_card_ids,
+                                    approval.proposal_id,
+                                    fail,
+                                    f"Recipe extraction failed for {ordered_card_ids}: {str(res)}",
+                                    description=f"Recipe extraction failed: {str(res)}",
+                                )
+                            else:
+                                recipe = res.recipe
+                                if recipe:
+                                    extracted_slots[idx] = _finalize_extracted_recipe(
+                                        recipe, ordered_card_ids, ordered_fps, approval_regions
+                                    )
+                            _notify_and_update_metrics(idx)
+                    except BudgetExceeded as be:
+                        logger.warning(f"[{session.session_id}] Budget exceeded during Stage 5 batch extraction: {be}")
+                        all_batch_cids = [cid for entry in batch_meta for cid in entry[2]]
+                        fail = be.to_failure()
+                        if not fail.card_ids:
+                            fail.card_ids = all_batch_cids
+                        session.add_failure(fail)
+                        budget_item = HitlItem(
+                            item_id=f"hitl_budget_{uuid.uuid4().hex[:8]}",
+                            item_type=HitlItemType.BUDGET,
+                            kind="budget",
+                            stage="EXTRACTION",
+                            card_ids=all_batch_cids,
+                            failure=fail,
+                            needs_review=True,
+                            message=str(be),
+                        )
+                        session.enqueue_hitl_item(budget_item)
+                        resumed = await session.pause_for_hitl()
+                        if not resumed or session.is_cancelled:
+                            session.state = PipelineState.CANCELLED
+                            session.end_time = time.monotonic()
+                            return
+                        fallback_indices = [entry[0] for entry in batch_meta] + fallback_indices
+
+                    if fallback_indices:
+                        await asyncio.gather(*[_process_single_approval(i, approvals_list[i]) for i in fallback_indices])
+                else:
+                    await asyncio.gather(*[_process_single_approval(idx, app) for idx, app in enumerate(approvals_list)])
 
                 if session.is_cancelled:
                     session.state = PipelineState.CANCELLED
@@ -1244,6 +1574,29 @@ class RecipeBoxerAgent:
             return val if val is not None else "unordered"
         val = getattr(config, "scan_order_mode", None)
         return val if val is not None else "unordered"
+
+    def _resolve_stage5_llm_client(self, session: PipelineSession) -> Optional[Any]:
+        """Resolves the active Stage 5 LLMClient for batch vs. realtime extraction."""
+        eff_client = session.mock_client
+        ext = getattr(session, "extractor", None)
+        if eff_client is None and isinstance(ext, LLMClient):
+            eff_client = ext
+        if eff_client is None and hasattr(self, "llm_client") and getattr(self, "llm_client", None):
+            eff_client = self.llm_client
+        if eff_client is None and getattr(self.recipe_extractor, "llm_client", None) is not None:
+            eff_client = self.recipe_extractor.llm_client
+        if eff_client is None and getattr(self.visual_extractor, "llm_client", None) is not None:
+            eff_client = self.visual_extractor.llm_client
+        if eff_client is None:
+            ext_key = getattr(self.recipe_extractor, "api_key", None)
+            if is_usable_gemini_key(ext_key) or has_usable_gemini_key(session.settings):
+                from recipeboxer.ai.client import create_llm_client
+                eff_client = create_llm_client(
+                    settings=session.settings,
+                    api_key=ext_key if is_usable_gemini_key(ext_key) else None,
+                    use_batch_api=self._resolve_use_batch_api(session),
+                )
+        return eff_client
 
     def _resolve_session_llm_client(
         self,
@@ -1457,7 +1810,11 @@ class RecipeBoxerAgent:
             recipe = await res if asyncio.iscoroutine(res) else res
         else:
             ext = getattr(session, "extractor", None)
-            if ext and not isinstance(ext, LLMClient) and (hasattr(ext, "extract_cards") or hasattr(ext, "extract") or hasattr(ext, "extract_recipe")):
+            if (
+                ext
+                and not isinstance(ext, (LLMClient, GeminiVisualExtractor))
+                and (hasattr(ext, "extract_cards") or hasattr(ext, "extract") or hasattr(ext, "extract_recipe"))
+            ):
                 if hasattr(ext, "extract_cards"):
                     recipe = await ext.extract_cards(ordered_fps)
                 elif hasattr(ext, "extract"):
@@ -1467,7 +1824,7 @@ class RecipeBoxerAgent:
                         recipe = await ext.extract_recipe(primary_front, primary_back)
                     except Exception:
                         recipe = await ext.extract_recipe(ordered_fps)
-            elif ext and callable(ext) and not isinstance(ext, LLMClient):
+            elif ext and callable(ext) and not isinstance(ext, (LLMClient, GeminiVisualExtractor)):
                 try:
                     res = ext(ordered_fps)
                 except TypeError:
@@ -1519,19 +1876,32 @@ class RecipeBoxerAgent:
                         )
                         ordered_card_ids = [fp.card_id for fp in ordered_fps if getattr(fp, "card_id", None)]
                         region_bboxes: Optional[List[Optional[Tuple[float, float, float, float]]]] = None
+                        target_recipe_label: Optional[str] = None
                         if card_regions:
                             region_bboxes = []
                             for fp in fps_with_paths:
                                 reg = _find_region_for_card(card_regions, fp.card_id, len(fps_with_paths))
                                 region_bboxes.append(reg.bbox if reg is not None else None)
+                            labels = [
+                                str(r.label).strip()
+                                for r in card_regions
+                                if getattr(r, "label", None) and str(r.label).strip()
+                            ]
+                            if labels:
+                                target_recipe_label = labels[0]
                         eff_settings = getattr(extractor, "settings", None) or session.settings
                         pipeline = ExtractionPipeline(llm_client=effective_client, settings=eff_settings)
+                        run_kwargs: Dict[str, Any] = {
+                            "modality_hint": modality_hint,
+                            "precomputed_fingerprints": precomputed_fps,
+                            "region_bboxes": region_bboxes,
+                        }
+                        if target_recipe_label is not None:
+                            run_kwargs["target_recipe_label"] = target_recipe_label
                         try:
                             ext_result = await pipeline.run(
                                 face_paths,
-                                modality_hint=modality_hint,
-                                precomputed_fingerprints=precomputed_fps,
-                                region_bboxes=region_bboxes,
+                                **run_kwargs,
                             )
                         except StageUnavailableError as exc:
                             if not exc.card_ids and ordered_card_ids:

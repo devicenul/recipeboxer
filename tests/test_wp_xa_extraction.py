@@ -175,15 +175,17 @@ async def test_transcribe_adaptive_thinking_budget() -> None:
     """Verifies adaptive thinking token allocation across profiles and modalities."""
     faces = _make_dummy_faces(1)
 
-    # 1. Economy profile: thinking budget is 0 / None
+    # 1. Economy profile: thinking budget is 0
     s_econ = Settings(quality_profile="economy")
-    assert compute_transcribe_thinking_budget(s_econ, PROMPT_HANDWRITTEN, faces) is None
+    assert compute_transcribe_thinking_budget(s_econ, PROMPT_HANDWRITTEN, faces) == 0
 
-    # 2. Balanced profile: dynamic 1024 tokens for handwriting/mixed
+    # 2. Balanced profile: calibrated adaptive tokens (512 handwriting/mixed, 1024 enhanced, 0 typed)
     s_bal = Settings(quality_profile="balanced")
-    assert compute_transcribe_thinking_budget(s_bal, PROMPT_HANDWRITTEN, faces) == 1024
-    assert compute_transcribe_thinking_budget(s_bal, PROMPT_MIXED, faces) == 1024
-    assert compute_transcribe_thinking_budget(s_bal, PROMPT_TYPED, faces) is None
+    assert compute_transcribe_thinking_budget(s_bal, PROMPT_HANDWRITTEN, faces) == 512
+    assert compute_transcribe_thinking_budget(s_bal, PROMPT_MIXED, faces) == 512
+    assert compute_transcribe_thinking_budget(s_bal, PROMPT_TYPED, faces) == 0
+    enh_faces = [faces[0].model_copy(update={"variant": "enhanced_clahe"})]
+    assert compute_transcribe_thinking_budget(s_bal, PROMPT_HANDWRITTEN, enh_faces) == 1024
 
     # 3. Best profile: fixed 2048 tokens
     s_best = Settings(quality_profile="best")
