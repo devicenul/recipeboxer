@@ -182,6 +182,60 @@ def crop_card_borders(
     return image.crop((x_min, y_min, x_max, y_max)), (x_min, y_min, x_max, y_max)
 
 
+def crop_normalized_bbox(
+    image: Image.Image,
+    bbox: Tuple[float, float, float, float],
+    padding_frac: float = 0.025,
+) -> Image.Image:
+    """Crops a PIL image to a normalized [ymin, xmin, ymax, xmax] bounding box.
+
+    Applies optional symmetric normalized padding and safely clamps pixel coordinates
+    to [0, width] and [0, height]. Returns the original image unchanged if the bbox
+    is invalid or degenerate.
+    """
+    w, h = image.size
+    if w <= 0 or h <= 0:
+        return image
+
+    try:
+        if bbox is None or len(bbox) != 4:
+            return image
+        ymin, xmin, ymax, xmax = (float(v) for v in bbox)
+    except (TypeError, ValueError):
+        return image
+
+    if not all(math.isfinite(v) for v in (ymin, xmin, ymax, xmax)):
+        return image
+
+    if ymin >= ymax or xmin >= xmax:
+        return image
+
+    if min(1.0, ymax) <= max(0.0, ymin) or min(1.0, xmax) <= max(0.0, xmin):
+        return image
+
+    try:
+        pad = float(padding_frac)
+        if not math.isfinite(pad) or pad < 0.0:
+            pad = 0.0
+    except (TypeError, ValueError):
+        pad = 0.0
+
+    y0_norm = max(0.0, min(1.0, ymin) - pad)
+    x0_norm = max(0.0, min(1.0, xmin) - pad)
+    y1_norm = min(1.0, max(0.0, ymax) + pad)
+    x1_norm = min(1.0, max(0.0, xmax) + pad)
+
+    left = max(0, min(w, int(round(x0_norm * w))))
+    upper = max(0, min(h, int(round(y0_norm * h))))
+    right = max(0, min(w, int(round(x1_norm * w))))
+    lower = max(0, min(h, int(round(y1_norm * h))))
+
+    if right <= left or lower <= upper:
+        return image
+
+    return image.crop((left, upper, right, lower))
+
+
 # ============================================================================
 # 2. AUTO-DESKEWING (Small angles [-10°, +10°])
 # ============================================================================
@@ -511,12 +565,13 @@ def prepare_faces(
     paths: Sequence[Union[Path, str]],
     profile_params: Optional[Dict[str, Any]] = None,
     enhance: Optional[bool] = None,
+    region_bboxes: Optional[Sequence[Optional[Tuple[float, float, float, float]]]] = None,
 ) -> List[PreparedFace]:
     """Prepares card face images for extraction per WAVE 4 Contracts §1.8.
 
     Transforms each input card face through:
     1. EXIF orientation transposition.
-    2. Border cropping (scanner bed isolation).
+    2. Region sub-cropping (when region_bboxes provided) or border cropping (scanner bed isolation).
     3. Auto-deskewing for small angular misalignments.
     4. Long-edge capping per profile_params.get('image_long_edge', 1600).
     5. Measured contrast evaluation.
@@ -532,6 +587,8 @@ def prepare_faces(
             - False: Never adds an enhanced variant.
             - None (default, auto): Adds a CLAHE-enhanced copy only for faces judged
               faded/low-contrast by the content contrast metric.
+        region_bboxes: Optional sequence aligned with ``paths`` containing normalized
+            [ymin, xmin, ymax, xmax] bounding boxes to crop each face before deskew/CLAHE.
 
     Returns:
         List of PreparedFace instances, with labels formatted exactly as:
@@ -556,8 +613,16 @@ def prepare_faces(
         with Image.open(path) as raw_im:
             im = ImageOps.exif_transpose(raw_im).copy()
 
-        # 2. Crop to card borders
-        cropped_im, _ = crop_card_borders(im)
+        # 2. Crop to explicit region bbox (if provided) or card borders
+        bbox = (
+            region_bboxes[idx]
+            if region_bboxes is not None and idx < len(region_bboxes)
+            else None
+        )
+        if bbox is not None:
+            cropped_im = crop_normalized_bbox(im, bbox)
+        else:
+            cropped_im, _ = crop_card_borders(im)
 
         # 3. Deskew small angles
         deskewed_im, _ = deskew_card_image(cropped_im, max_angle=10.0)

@@ -8,7 +8,7 @@ import os
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from recipeboxer.agent.session import PipelineSession
 from recipeboxer.config import Settings, get_settings, has_usable_gemini_key, is_usable_gemini_key
@@ -45,7 +45,7 @@ from recipeboxer.models.correlation import (
     PairEvidence,
     SetVerification,
 )
-from recipeboxer.models.domain import CardRole, VisualFingerprint
+from recipeboxer.models.domain import CardRegion, CardRole, VisualFingerprint
 from recipeboxer.models.failures import (
     BudgetExceeded,
     ExtractionUnavailable,
@@ -69,6 +69,47 @@ from recipeboxer.storage.cache import FingerprintCache
 from recipeboxer.vision.fingerprint import GeminiVisualExtractor
 
 logger = logging.getLogger(__name__)
+
+
+def _coerce_approval_regions(approval: Any) -> List[CardRegion]:
+    """Extracts and validates CardRegion entries from an approval object."""
+    raw_regions = getattr(approval, "regions", None) or []
+    out: List[CardRegion] = []
+    for reg in raw_regions:
+        if isinstance(reg, CardRegion):
+            out.append(reg)
+        elif isinstance(reg, dict):
+            out.append(CardRegion.model_validate(reg))
+        elif hasattr(reg, "model_dump"):
+            out.append(CardRegion.model_validate(reg.model_dump()))
+    return out
+
+
+def _find_region_for_card(
+    regions: Sequence[CardRegion], card_id: str, total_cards: int
+) -> Optional[CardRegion]:
+    """Finds the CardRegion targeting a specific parent card ID."""
+    for reg in regions:
+        if reg.parent_card_id == card_id:
+            return reg
+    if total_cards == 1 and len(regions) == 1 and not regions[0].parent_card_id:
+        return regions[0]
+    return None
+
+
+def _claim_key_for_card(
+    card_id: str, reg: Optional[CardRegion]
+) -> Tuple[str, Optional[str], Optional[Tuple[float, ...]]]:
+    """Builds a deduplication key distinguishing whole cards vs distinct sub-regions."""
+    if reg is None:
+        return (card_id, None, None)
+    rid = reg.region_id.strip() if reg.region_id else None
+    bbox_key: Optional[Tuple[float, ...]] = None
+    if reg.bbox is not None and len(reg.bbox) == 4:
+        bbox_key = tuple(round(float(v), 6) for v in reg.bbox)
+    if not rid and bbox_key is None:
+        return (card_id, None, None)
+    return (card_id, rid, bbox_key)
 
 
 class ConcurrentGroupingEngine(GroupingEngine):
@@ -786,6 +827,7 @@ class RecipeBoxerAgent:
                             proposal_id=p.proposal_id,
                             card_ids=p.ordered_card_ids,
                             decision=HITLDecision.APPROVE,
+                            regions=list(getattr(p, "regions", None) or []),
                         )
                         for p in session.proposals
                     ]
@@ -812,13 +854,15 @@ class RecipeBoxerAgent:
                 session.progress_metrics.extracted = 0
 
                 raw_approvals_list = list(session.approvals)
-                # Defense-in-depth duplicate-card approval guard: ensure no card_id is extracted
-                # into two different non-rejected approved recipes (preferring OVERRIDE, then order).
+                # Defense-in-depth duplicate-card approval guard: ensure no whole card_id
+                # (or identical sub-region) is extracted into two different non-rejected
+                # approved recipes (preferring OVERRIDE, then order). Distinct CardRegions
+                # on the same parent_card_id are allowed for multi-recipe pages.
                 prioritized = sorted(
                     enumerate(raw_approvals_list),
                     key=lambda item: (0 if getattr(item[1], "decision", None) == HITLDecision.OVERRIDE else 1, item[0]),
                 )
-                claimed_card_ids: set[str] = set()
+                claimed_keys: set[Tuple[str, Optional[str], Optional[Tuple[float, ...]]]] = set()
                 deduped_by_idx: Dict[int, List[str]] = {}
                 for idx, approval in prioritized:
                     if approval.decision == HITLDecision.REJECT or getattr(approval, "is_rejected", False):
@@ -828,15 +872,18 @@ class RecipeBoxerAgent:
                         or getattr(approval, "card_ids", None)
                         or []
                     )
+                    approval_regions = _coerce_approval_regions(approval)
                     unique_cids: List[str] = []
                     for cid in dict.fromkeys(cids):
-                        if cid in claimed_card_ids:
+                        reg = _find_region_for_card(approval_regions, cid, len(cids))
+                        claim_key = _claim_key_for_card(cid, reg)
+                        if claim_key in claimed_keys:
                             logger.warning(
-                                f"[{session.session_id}] Duplicate card_id '{cid}' in approval "
+                                f"[{session.session_id}] Duplicate card/region '{claim_key}' in approval "
                                 f"'{getattr(approval, 'proposal_id', idx)}' skipped to prevent double extraction."
                             )
                             continue
-                        claimed_card_ids.add(cid)
+                        claimed_keys.add(claim_key)
                         unique_cids.append(cid)
                     if unique_cids:
                         deduped_by_idx[idx] = unique_cids
@@ -852,7 +899,15 @@ class RecipeBoxerAgent:
                         or []
                     )
                     if filtered_cids != orig_cids and hasattr(approval, "model_copy"):
-                        approval = approval.model_copy(update={"ordered_card_ids": filtered_cids})
+                        filtered_set = set(filtered_cids)
+                        orig_regions = _coerce_approval_regions(approval)
+                        update_fields: Dict[str, Any] = {"ordered_card_ids": filtered_cids}
+                        if orig_regions:
+                            update_fields["regions"] = [
+                                r for r in orig_regions
+                                if not r.parent_card_id or r.parent_card_id in filtered_set
+                            ]
+                        approval = approval.model_copy(update=update_fields)
                     approvals_list.append(approval)
 
                 eff_concurrency = (
@@ -891,6 +946,8 @@ class RecipeBoxerAgent:
                         )
                         return
 
+                    approval_regions = _coerce_approval_regions(approval)
+
                     async with sem:
                         if session.is_cancelled:
                             return
@@ -900,6 +957,7 @@ class RecipeBoxerAgent:
                                 front_fp=ordered_fps[0] if ordered_fps else None,
                                 back_fp=ordered_fps[1] if len(ordered_fps) > 1 else None,
                                 ordered_fps=ordered_fps,
+                                card_regions=approval_regions or None,
                             )
                             if recipe:
                                 recipe.card_ids = ordered_card_ids if ordered_card_ids else [fp.card_id for fp in ordered_fps]
@@ -907,6 +965,8 @@ class RecipeBoxerAgent:
                                     f"/api/cards/{cid}/image?session_id={session.session_id}"
                                     for cid in recipe.card_ids
                                 ]
+                                if approval_regions:
+                                    recipe.card_regions = list(approval_regions)
 
                                 session_tags: List[str] = []
                                 cfg = session.config
@@ -988,9 +1048,12 @@ class RecipeBoxerAgent:
                                     front_fp=ordered_fps[0] if ordered_fps else None,
                                     back_fp=ordered_fps[1] if len(ordered_fps) > 1 else None,
                                     ordered_fps=ordered_fps,
+                                    card_regions=approval_regions or None,
                                 )
                                 if recipe:
                                     recipe.card_ids = ordered_card_ids if ordered_card_ids else [fp.card_id for fp in ordered_fps]
+                                    if approval_regions:
+                                        recipe.card_regions = list(approval_regions)
                                     extracted_slots[idx] = recipe
                             except Exception as retry_exc:
                                 logger.error(f"Retry extraction failed after budget resume: {retry_exc}")
@@ -1300,6 +1363,7 @@ class RecipeBoxerAgent:
         front_fp: Optional[VisualFingerprint] = None,
         back_fp: Optional[VisualFingerprint] = None,
         ordered_fps: Optional[List[VisualFingerprint]] = None,
+        card_regions: Optional[List[CardRegion]] = None,
     ) -> Optional[RecipeSchema]:
         """Extracts a structured recipe schema using session extractor, mock, or default."""
         import inspect
@@ -1367,11 +1431,12 @@ class RecipeBoxerAgent:
                             session.settings,
                             api_key=getattr(extractor, "api_key", None),
                         )
-                    face_paths = [
-                        Path(fp.image_path)
+                    fps_with_paths = [
+                        fp
                         for fp in ordered_fps
                         if getattr(fp, "image_path", None)
                     ]
+                    face_paths = [Path(fp.image_path) for fp in fps_with_paths]
                     if (
                         isinstance(effective_client, LLMClient)
                         and len(face_paths) == len(ordered_fps)
@@ -1386,6 +1451,12 @@ class RecipeBoxerAgent:
                             None,
                         )
                         ordered_card_ids = [fp.card_id for fp in ordered_fps if getattr(fp, "card_id", None)]
+                        region_bboxes: Optional[List[Optional[Tuple[float, float, float, float]]]] = None
+                        if card_regions:
+                            region_bboxes = []
+                            for fp in fps_with_paths:
+                                reg = _find_region_for_card(card_regions, fp.card_id, len(fps_with_paths))
+                                region_bboxes.append(reg.bbox if reg is not None else None)
                         eff_settings = getattr(extractor, "settings", None) or session.settings
                         pipeline = ExtractionPipeline(llm_client=effective_client, settings=eff_settings)
                         try:
@@ -1393,6 +1464,7 @@ class RecipeBoxerAgent:
                                 face_paths,
                                 modality_hint=modality_hint,
                                 precomputed_fingerprints=precomputed_fps,
+                                region_bboxes=region_bboxes,
                             )
                         except StageUnavailableError as exc:
                             if not exc.card_ids and ordered_card_ids:
@@ -1403,6 +1475,8 @@ class RecipeBoxerAgent:
                             recipe.card_ids = ordered_card_ids
                         if recipe.card_ids and not recipe.image_urls:
                             recipe.image_urls = [f"/api/cards/{cid}/image" for cid in recipe.card_ids]
+                        if card_regions and not recipe.card_regions:
+                            recipe.card_regions = list(card_regions)
                         used_pipeline_reuse = True
 
                 if not used_pipeline_reuse:
@@ -1417,7 +1491,9 @@ class RecipeBoxerAgent:
                             recipe = await extractor.extract_recipe(ordered_fps)
 
         if recipe is not None and not isinstance(recipe, RecipeSchema) and hasattr(recipe, "model_dump"):
-            return RecipeSchema.model_validate(recipe.model_dump())
+            recipe = RecipeSchema.model_validate(recipe.model_dump())
+        if recipe is not None and card_regions and not recipe.card_regions:
+            recipe.card_regions = list(card_regions)
         return recipe
 
 

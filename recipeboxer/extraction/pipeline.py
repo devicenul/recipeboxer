@@ -245,6 +245,7 @@ class ExtractionPipeline:
         *,
         modality_hint: Optional[str] = None,
         precomputed_fingerprints: Optional[Dict[str, VisualFingerprint]] = None,
+        region_bboxes: Optional[Sequence[Optional[Tuple[float, float, float, float]]]] = None,
     ) -> ExtractionResult:
         """Executes the extraction pipeline across prepared card faces.
 
@@ -253,7 +254,10 @@ class ExtractionPipeline:
             modality_hint: Optional modality classification for prompt routing.
             precomputed_fingerprints: Optional mapping of card_id/path to VisualFingerprint
                 from Stage 2. When every face has a clean upfront transcript and
-                quality_profile != "best", skips the redundant TRANSCRIBE LLM call.
+                quality_profile != "best", skips the redundant TRANSCRIBE LLM call
+                (disabled whenever any face is cropped to a sub-region).
+            region_bboxes: Optional sequence of normalized [ymin, xmin, ymax, xmax] bounding
+                boxes aligned with ``face_paths`` to crop faces before transcription/structuring.
 
         Returns:
             ExtractionResult with validated recipe, transcript, warnings, calls, and passes.
@@ -286,6 +290,7 @@ class ExtractionPipeline:
                 prepared_faces = prepare_faces(
                     paths=[Path(p) for p in face_paths],  # type: ignore[arg-type]
                     profile_params=self.settings.profile_params(),
+                    region_bboxes=region_bboxes,
                 )
             except Exception as prep_err:
                 raise ExtractionUnavailable(
@@ -304,7 +309,8 @@ class ExtractionPipeline:
             prepared_faces=prepared_faces,
             precomputed_fingerprints=precomputed_fingerprints,
         )
-        if _can_reuse_upfront_transcript(matched_fps, self.settings.quality_profile):
+        has_region_crop = bool(region_bboxes and any(b is not None for b in region_bboxes))
+        if not has_region_crop and _can_reuse_upfront_transcript(matched_fps, self.settings.quality_profile):
             transcript = _synthesize_transcript_from_fingerprints(matched_fps or [], self.settings)
             passes.append("transcribe_reused")
         else:

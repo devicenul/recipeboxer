@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field, model_validator
 
 from recipeboxer.models.correlation import CorrelationProposal
+from recipeboxer.models.domain import CardRegion
 from recipeboxer.models.failures import StageFailure
 
 
@@ -114,6 +115,10 @@ class CardSequenceApproval(BaseModel):
     notes: Optional[str] = Field(
         default=None,
         description="Optional human reviewer notes or corrections",
+    )
+    regions: List[CardRegion] = Field(
+        default_factory=list,
+        description="Optional card sub-regions for multi-recipe page splits",
     )
 
     @property

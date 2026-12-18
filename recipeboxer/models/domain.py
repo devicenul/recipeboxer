@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, List, Optional, Union
+from typing import Any, List, Optional, Tuple, Union
 from pydantic import BaseModel, Field, field_validator
 
 from recipeboxer.models.features import CaptureMeta, PixelFeatures
@@ -256,6 +256,24 @@ class BoundaryText(BaseModel):
     )
 
 
+class CardRegion(BaseModel):
+    """Normalized sub-region of a scanned card/page corresponding to one recipe."""
+    region_id: str = Field(..., description="Unique identifier for this card region")
+    parent_card_id: str = Field(..., description="Card ID of the parent scanned card/page")
+    bbox: Optional[Tuple[float, float, float, float]] = Field(
+        default=None,
+        description="Normalized bounding box [ymin, xmin, ymax, xmax] in [0.0, 1.0]",
+    )
+    label: Optional[str] = Field(
+        default=None,
+        description="Optional human or model label/title for this region",
+    )
+    role: Optional[str] = Field(
+        default=None,
+        description="Optional functional role for this region",
+    )
+
+
 class CardPhysicalHints(BaseModel):
     """Optional container for physical and visual hints."""
     paper_color: PaperColorInfo = Field(default_factory=PaperColorInfo)
@@ -421,4 +439,21 @@ class VisualFingerprint(BaseModel):
         ge=0.0,
         le=1.0,
         description="Overall OCR legibility and transcription confidence in [0.0, 1.0]",
+    )
+    contains_multiple_recipes: bool = Field(
+        default=False,
+        description="True when the card/page visibly contains two or more distinct recipes",
+    )
+    recipe_count_estimate: int = Field(
+        default=1,
+        ge=1,
+        description="Estimated count of distinct recipes on this card face",
+    )
+    visible_titles: List[str] = Field(
+        default_factory=list,
+        description="List of distinct recipe titles visible on this card face",
+    )
+    proposed_regions: List[CardRegion] = Field(
+        default_factory=list,
+        description="Optional proposed sub-regions when multiple recipes appear on one face",
     )
