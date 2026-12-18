@@ -26,6 +26,11 @@ from recipeboxer.exporter.google_docs import (
     export_recipes_to_google_docs_html,
     export_recipes_to_google_docs_json,
 )
+from recipeboxer.exporter.image_utils import (
+    crop_image_bytes_to_bbox,
+    format_region_caption,
+    get_region_for_card,
+)
 from recipeboxer.exporter.json_export import (
     JsonExporter,
     export_recipes_to_json,
@@ -89,4 +94,8 @@ __all__ = [
     "format_cooklang_ingredient",
     "PaprikaExporter",
     "export_recipes_to_paprika",
+    # Image / Region Helpers (Wave 4)
+    "crop_image_bytes_to_bbox",
+    "get_region_for_card",
+    "format_region_caption",
 ]

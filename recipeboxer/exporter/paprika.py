@@ -18,6 +18,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Union
 
+from recipeboxer.exporter.image_utils import (
+    crop_image_bytes_to_bbox,
+    format_region_caption,
+    get_region_bbox,
+    get_region_for_card,
+)
 from recipeboxer.models.recipe import RecipeSchema
 
 logger = logging.getLogger(__name__)
@@ -26,18 +32,26 @@ logger = logging.getLogger(__name__)
 class PaprikaExporter:
     """Serializes RecipeSchema collections to Paprika .paprikarecipes gzip format."""
 
-    def __init__(self, encoding: str = "utf-8", include_transcription_notes: bool = False) -> None:
+    def __init__(
+        self,
+        encoding: str = "utf-8",
+        include_transcription_notes: bool = False,
+        crop_multi_recipe_images: bool = True,
+    ) -> None:
         self.encoding = encoding
         self.include_transcription_notes = include_transcription_notes
+        self.crop_multi_recipe_images = crop_multi_recipe_images
 
     def recipe_to_paprika_dict(
         self,
         recipe: RecipeSchema,
         image_resolver: Optional[Callable[[str], Optional[Union[str, Path, bytes]]]] = None,
         include_transcription_notes: Optional[bool] = None,
+        crop_multi_recipe_images: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Converts a single RecipeSchema into Paprika JSON dictionary format."""
         inc_notes = self.include_transcription_notes if include_transcription_notes is None else include_transcription_notes
+        crop_enabled = self.crop_multi_recipe_images if crop_multi_recipe_images is None else crop_multi_recipe_images
         uid = f"{uuid.uuid4()}".upper()
         now_str = recipe.created_at or datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
@@ -107,6 +121,8 @@ class PaprikaExporter:
         }
 
         # Resolve primary card scan photo for Paprika
+        matched_region: Optional[Any] = None
+        matched_cid: Optional[str] = None
         if image_resolver and recipe.card_ids:
             for cid in recipe.card_ids:
                 resolved = image_resolver(cid)
@@ -122,6 +138,12 @@ class PaprikaExporter:
                         img_bytes = p.read_bytes()
 
                 if img_bytes:
+                    region = get_region_for_card(recipe, cid)
+                    bbox = get_region_bbox(region) if (crop_enabled and region is not None) else None
+                    if bbox is not None:
+                        img_bytes = crop_image_bytes_to_bbox(img_bytes, bbox)
+                    matched_region = region
+                    matched_cid = cid
                     b64_str = base64.b64encode(img_bytes).decode("ascii")
                     img_hash = hashlib.sha256(img_bytes).hexdigest()
                     paprika_data["photo"] = f"{cid}.jpg"
@@ -129,6 +151,13 @@ class PaprikaExporter:
                     paprika_data["photo_large"] = b64_str
                     paprika_data["photo_hash"] = img_hash
                     break
+
+        if matched_region is not None and matched_cid is not None:
+            caption = format_region_caption(matched_cid, matched_region)
+            if paprika_data["notes"]:
+                paprika_data["notes"] = f"{paprika_data['notes']}\n{caption}"
+            else:
+                paprika_data["notes"] = caption
 
         if len(recipe.card_ids) > 1:
             extra_notes = f"\nArchival Cards: {', '.join(recipe.card_ids)}"
@@ -149,6 +178,7 @@ class PaprikaExporter:
         image_resolver: Optional[Callable[[str], Optional[Union[str, Path, bytes]]]] = None,
         as_zip_archive: bool = False,
         include_transcription_notes: Optional[bool] = None,
+        crop_multi_recipe_images: Optional[bool] = None,
     ) -> bytes:
         """Serializes recipes into .paprikarecipes gzip/zip archive bytes."""
         recipe_list = [recipes] if isinstance(recipes, RecipeSchema) else list(recipes)
@@ -157,6 +187,7 @@ class PaprikaExporter:
                 r,
                 image_resolver=image_resolver,
                 include_transcription_notes=include_transcription_notes,
+                crop_multi_recipe_images=crop_multi_recipe_images,
             )
             for r in recipe_list
         ]
@@ -184,6 +215,7 @@ class PaprikaExporter:
         image_resolver: Optional[Callable[[str], Optional[Union[str, Path, bytes]]]] = None,
         as_zip_archive: bool = False,
         include_transcription_notes: Optional[bool] = None,
+        crop_multi_recipe_images: Optional[bool] = None,
     ) -> Path:
         """Writes .paprikarecipes gzip archive to file on disk."""
         path = Path(output_path).resolve()
@@ -193,6 +225,7 @@ class PaprikaExporter:
             image_resolver=image_resolver,
             as_zip_archive=as_zip_archive,
             include_transcription_notes=include_transcription_notes,
+            crop_multi_recipe_images=crop_multi_recipe_images,
         )
         path.write_bytes(archive_bytes)
         count = 1 if isinstance(recipes, RecipeSchema) else len(recipes)
@@ -238,9 +271,13 @@ def export_recipes_to_paprika(
     image_resolver: Optional[Callable[[str], Optional[Union[str, Path, bytes]]]] = None,
     as_zip_archive: bool = False,
     include_transcription_notes: bool = False,
+    crop_multi_recipe_images: bool = True,
 ) -> bytes:
     """Convenience helper to export recipes into .paprikarecipes gzip archive bytes."""
-    return PaprikaExporter(include_transcription_notes=include_transcription_notes).export_to_paprika_bytes(
+    return PaprikaExporter(
+        include_transcription_notes=include_transcription_notes,
+        crop_multi_recipe_images=crop_multi_recipe_images,
+    ).export_to_paprika_bytes(
         recipes,
         image_resolver=image_resolver,
         as_zip_archive=as_zip_archive,
