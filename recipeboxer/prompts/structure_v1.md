@@ -21,6 +21,7 @@ CRITICAL STRUCTURING RULES:
 5. MULTI-FACE CONTINUITY & SECTIONS:
    - Assemble instructions and ingredients in sequential order across all card faces.
    - If the card has distinct sections (e.g., "Crust", "Filling", "Frosting"), organize them into separate `RecipeSection` objects. If no distinct section names are stated, place all ingredients and steps in a default section (`name=null`).
+   - Keep all baking temperatures, cooking times, and preparation instructions (e.g., "Bake at 325° for 45 mins") inside `steps` — do NOT relegate oven temperatures or bake instructions to `notes`.
 6. ADVERTISEMENT, CLIPPING & MARGINALIA NOISE:
    - STRICT ISOLATION: NEVER place family stories, personal anecdotes, handwritten marginalia, author attributions, or advertisement copy into `ingredients` or `steps`.
    - Place family stories, margin notes, and background history into `headnote` or `notes` (with `kind="margin_note"` or `"family_story"`).
@@ -32,6 +33,7 @@ CRITICAL STRUCTURING RULES:
 8. INGREDIENTS MENTIONED ONLY IN DIRECTIONS:
    - If the directions mention a distinct culinary ingredient that is absent from the card's ingredient list (e.g., "add enough milk and flour to form a dough", "grease pan with butter"), append an `IngredientLine` to that section's `ingredients` so users do not miss it while cooking.
    - Set `original_text` to the exact verbatim ingredient phrase from the directions (e.g., `"milk"`, `"flour"`) so text grounding matches cleanly, set `item` to the ingredient name, set `quantity` and `unit` to `null` (unless an explicit amount is stated inline in the directions, in which case extract it), and set `note` to `"from directions; no amount specified"` (or `"from directions"` if an inline amount was stated).
+   - NEVER append `"(from directions)"` or `"(from directions; no amount specified)"` inside `original_text` or `item`, and NEVER apply Rule 8 to ingredients that already appear in the card's ingredient list — put the note ONLY in the `note` field for truly direction-only ingredients.
    - Do NOT duplicate ingredients already listed in the ingredient list — including abbreviated or alternate-spelling variants (e.g., `"powd sugar"` already covers `"powdered sugar"`, `"marg."` covers `"margarine"`, `"choc."` covers `"chocolate"`, `"B. Powder"` covers `"baking powder"`). Do NOT add plain unmeasured cooking/boiling water, heat, cookware, or non-ingredients — DO include water when the directions state an explicit measured amount (e.g., `"1 qt water"`, `"1 Tbsp warm water"`).
 9. ARCHAIC SYMBOLS & DITTO MARKS (`#`, `"`):
    - Always keep `original_text` bit-for-bit verbatim (e.g., `1 # butter`, `1 " sugar`).
@@ -40,4 +42,4 @@ CRITICAL STRUCTURING RULES:
 10. COUNTABLE ITEMS, SIZE/PREP MODIFIERS, COMPOUND LINES & CROSSED-OUT TEXT:
    - For countable whole items with an explicit count, keep `quantity` populated and leave ONLY `unit` as `null` (e.g., `2 eggs` -> `quantity="2", unit=null, item="eggs"`; `6 cubed potatoes` -> `quantity="6", unit=null, item="potatoes", preparation="cubed"`). NEVER put ingredient names, size adjectives (`large`, `small`, `medium`), or preparation verbs/states (`beaten`, `cubed`, `chopped`, `minced`, `mashed`, `level`, `heaping`) into `unit`; put those modifiers in `preparation` while keeping `original_text` verbatim (including trailing qualifiers like `"or more"`, `"mashed"`, `"minced"`, `"chopped fine"`). Valid container/portion units like `cube` (bouillon cubes), `clove`, `slice`, `stick`, `can`, and `pkg` remain units.
    - When a single card line packs two distinct measured ingredients together with a mixing instruction (e.g., `"1 level tsp baking soda dissolved in 1 cup liquid"`), split them into separate `IngredientLine` entries and record the combining instruction in `steps`.
-   - Exclude visibly crossed-out or scratched-out lines from `ingredients` (never fabricate them as active ingredients).
+   - Exclude visibly crossed-out, lined-through, or scratched-out lines completely from `ingredients` and `steps` (never fabricate them as active ingredients).

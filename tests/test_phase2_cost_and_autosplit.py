@@ -415,18 +415,21 @@ def test_multi_card_chain_preserves_chain_and_splits_explicit_bbox_spreads() -> 
         role=CardRole.STANDALONE,
         contains_multiple_recipes=True,
         recipe_count_estimate=2,
+        visible_titles=["Ham Loaf", "Baked Prune Whip"],
         proposed_regions=[
             CardRegion(region_id="r1", parent_card_id="spread_1.jpg", bbox=(0.0, 0.0, 0.5, 1.0), label="Ham Loaf"),
             CardRegion(region_id="r2", parent_card_id="spread_1.jpg", bbox=(0.5, 0.0, 1.0, 1.0), label="Baked Prune Whip"),
         ],
     )
-    fp2 = VisualFingerprint(
+    # Case 1: spread_2 starts with a complete titled recipe (NOT a continuation from spread_1)
+    fp2_clean = VisualFingerprint(
         card_id="spread_2.jpg",
         image_path="/tmp/spread_2.jpg",
         sha256_hash="sha2",
         role=CardRole.STANDALONE,
         contains_multiple_recipes=True,
         recipe_count_estimate=2,
+        visible_titles=["Soft Custard Sauce", "Chicken Salad"],
         proposed_regions=[
             CardRegion(region_id="r3", parent_card_id="spread_2.jpg", bbox=(0.0, 0.0, 0.5, 1.0), label="Soft Custard Sauce"),
             CardRegion(region_id="r4", parent_card_id="spread_2.jpg", bbox=(0.5, 0.0, 1.0, 1.0), label="Chicken Salad"),
@@ -438,18 +441,45 @@ def test_multi_card_chain_preserves_chain_and_splits_explicit_bbox_spreads() -> 
         recommended_action="PAIR",
     )
 
-    approvals, skipped = build_auto_approvals([prop_chain], {"spread_1.jpg": fp1, "spread_2.jpg": fp2})
+    approvals, skipped = build_auto_approvals([prop_chain], {"spread_1.jpg": fp1, "spread_2.jpg": fp2_clean})
     assert skipped == []
-    assert len(approvals) == 5
-    # Original 2-card chain stays first and intact
+    assert len(approvals) == 4
+    # Chain approval is scoped strictly to spread_1's outgoing boundary region ('Baked Prune Whip')
     assert approvals[0].proposal_id == "p_spreads"
     assert approvals[0].ordered_card_ids == ["spread_1.jpg", "spread_2.jpg"]
-    assert approvals[0].regions == []
-    # Each spread also yields per-region single-card approvals
+    assert [r.label for r in approvals[0].regions] == ["Baked Prune Whip"]
+    # Standalone single-page splits omit the consumed boundary region (zero duplicates)
     region_labels = [(a.ordered_card_ids, a.regions[0].label) for a in approvals[1:]]
     assert region_labels == [
         (["spread_1.jpg"], "Ham Loaf"),
-        (["spread_1.jpg"], "Baked Prune Whip"),
+        (["spread_2.jpg"], "Soft Custard Sauce"),
+        (["spread_2.jpg"], "Chicken Salad"),
+    ]
+
+    # Case 2: spread_2 starts with an incoming continuation fragment
+    fp2_cont = VisualFingerprint(
+        card_id="spread_2.jpg",
+        image_path="/tmp/spread_2.jpg",
+        sha256_hash="sha2",
+        role=CardRole.STANDALONE,
+        text_cut_off_start=True,
+        contains_multiple_recipes=True,
+        recipe_count_estimate=3,
+        visible_titles=["Soft Custard Sauce", "Chicken Salad"],
+        proposed_regions=[
+            CardRegion(region_id="r_top", parent_card_id="spread_2.jpg", bbox=(0.0, 0.0, 0.25, 1.0), label=""),
+            CardRegion(region_id="r3", parent_card_id="spread_2.jpg", bbox=(0.25, 0.0, 0.6, 1.0), label="Soft Custard Sauce"),
+            CardRegion(region_id="r4", parent_card_id="spread_2.jpg", bbox=(0.6, 0.0, 1.0, 1.0), label="Chicken Salad"),
+        ],
+    )
+    approvals_cont, _ = build_auto_approvals([prop_chain], {"spread_1.jpg": fp1, "spread_2.jpg": fp2_cont})
+    assert len(approvals_cont) == 4
+    assert [(r.parent_card_id, r.region_id) for r in approvals_cont[0].regions] == [
+        ("spread_1.jpg", "r2"),
+        ("spread_2.jpg", "r_top"),
+    ]
+    assert [(a.ordered_card_ids, a.regions[0].label) for a in approvals_cont[1:]] == [
+        (["spread_1.jpg"], "Ham Loaf"),
         (["spread_2.jpg"], "Soft Custard Sauce"),
         (["spread_2.jpg"], "Chicken Salad"),
     ]

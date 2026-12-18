@@ -460,6 +460,8 @@ class TestWPXCDomainNormalizers:
                         IngredientLine(original_text="1-lb. of sugar", item="sugar"),
                         IngredientLine(original_text="1-lb of butter", item="butter"),
                         IngredientLine(original_text="1-2 cups flour", item="flour"),
+                        IngredientLine(original_text="1. lb. of sugar", item="sugar"),
+                        IngredientLine(original_text="1.5 cups flour", item="flour"),
                         IngredientLine(original_text="1 tea ginger", item="ginger"),
                         IngredientLine(original_text="1/2 tea nutmeg", item="nutmeg"),
                         IngredientLine(original_text="1 tea B. Powder.", item="baking powder"),
@@ -484,23 +486,29 @@ class TestWPXCDomainNormalizers:
         assert ings[1].normalized_unit == "lb"
         # Range '1-2 cups' must stay unparsed
         assert ings[2].normalized_quantity is None
+        # Period-separated '1. lb.' and decimal '1.5 cups'
+        assert ings[3].normalized_quantity == 1.0
+        assert ings[3].normalized_unit == "lb"
+        assert "1 lb" in ings[3].normalized_text
+        assert ings[4].normalized_quantity == 1.5
+        assert ings[4].normalized_unit == "cup"
 
         # Archaic bare '<qty> tea <ingredient>' -> tsp, preserving tea-item phrases
-        for idx in (3, 4, 5, 6):
+        for idx in (5, 6, 7, 8):
             assert ings[idx].normalized_unit == "tsp", f"idx={idx}: {ings[idx]}"
             assert "tsp" in ings[idx].normalized_text
-        assert ings[7].normalized_unit is None
-        assert "tsp" not in ings[7].normalized_text
-        assert ings[8].normalized_unit == "cup"
-        assert "tsp" not in ings[8].normalized_text
+        assert ings[9].normalized_unit is None
+        assert "tsp" not in ings[9].normalized_text
+        assert ings[10].normalized_unit == "cup"
+        assert "tsp" not in ings[10].normalized_text
 
         # Unmeasured leading pinch / dash preserved as normalized_unit without fabricating qty
-        assert ings[9].normalized_quantity is None
-        assert ings[9].normalized_unit == "pinch"
-        assert ings[10].normalized_quantity is None
-        assert ings[10].normalized_unit == "pinch"
         assert ings[11].normalized_quantity is None
-        assert ings[11].normalized_unit == "dash"
+        assert ings[11].normalized_unit == "pinch"
+        assert ings[12].normalized_quantity is None
+        assert ings[12].normalized_unit == "pinch"
+        assert ings[13].normalized_quantity is None
+        assert ings[13].normalized_unit == "dash"
 
 
 # ============================================================================

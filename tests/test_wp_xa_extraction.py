@@ -388,6 +388,47 @@ async def test_structure_ad_clipping_noise_routed_to_notes() -> None:
     assert "Grandma Ruth's favorite" in note_texts
 
 
+@pytest.mark.asyncio
+async def test_structure_strips_leaked_from_directions_suffix() -> None:
+    """Strips stray '(from directions...)' suffixes from original_text/item while keeping true unmeasured notes."""
+    settings = Settings()
+    faces = _make_dummy_faces(1)
+    transcript = Transcript(
+        faces=[FaceTranscript(face_index=0, text="1 cup gran sugar\nAdd milk if dry.")],
+        model="gemini-4-hydrogen",
+        prompt_id="transcribe_handwritten_v1",
+        prompt_version="abcd1234",
+    )
+    mock_recipe = Recipe(
+        title="Sugar Cake",
+        sections=[
+            RecipeSection(
+                name=None,
+                ingredients=[
+                    IngredientLine(
+                        original_text="1 cup gran sugar (from directions)",
+                        item="1 cup gran sugar (from directions)",
+                    ),
+                    IngredientLine(
+                        original_text="milk (from directions; no amount specified)",
+                        item="milk (from directions; no amount specified)",
+                    ),
+                ],
+                steps=[],
+            )
+        ],
+    )
+    client = ScriptedLLMClient([mock_recipe])
+    recipe = await structure(transcript, faces, client, settings)
+    ings = recipe.sections[0].ingredients
+    assert ings[0].original_text == "1 cup gran sugar"
+    assert ings[0].item == "1 cup gran sugar"
+    assert ings[0].note is None
+    assert ings[1].original_text == "milk"
+    assert ings[1].item == "milk"
+    assert ings[1].note == "from directions; no amount specified"
+
+
 # ============================================================================
 # 4. Pipeline Execution & Component Injection Tests
 # ============================================================================

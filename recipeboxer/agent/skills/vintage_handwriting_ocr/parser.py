@@ -51,10 +51,11 @@ ARCHAIC_UNIT_PATTERNS: List[Tuple[re.Pattern, str]] = [
 ABBREVIATION_PATTERNS: List[Tuple[re.Pattern, str]] = [
     # Pound symbol '#' after a quantity, excluding can sizes like '#2 can' or '#303 can'
     (re.compile(r"(\b\d+\s+\d+/\d+|\b\d+/\d+|\b\d+(?:\.\d+)?)\s*#(?!\d)(?=\s|$|,|;)"), r"\1 lb"),
-    # Hyphenated quantity-unit pairs like '1-lb.', '1-lb', '2-oz.', '1/2-cup' (preserves numeric ranges like '1-2 cups')
+    # Hyphenated or period-separated quantity-unit pairs like '1-lb.', '1. lb.', '2-oz.', '1/2-cup'
+    # (preserves numeric ranges like '1-2 cups' and decimals like '1.5 cups')
     (
         re.compile(
-            r"(\b\d+\s+\d+/\d+|\b\d+/\d+|\b\d+(?:\.\d+)?)\s*-\s*"
+            r"(\b\d+\s+\d+/\d+|\b\d+/\d+|\b\d+(?:\.\d+)?)(?:\s*-\s*|\.\s+)"
             r"(lbs?|pounds?|ozs?|ounces?|cups?|tsps?|teaspoons?|tbsps?|tablespoons?|pts?|pints?|qts?|quarts?|pkgs?|packages?|cans?|sticks?|g|kg|ml)\.?(?=\s|$|,|;)",
             re.IGNORECASE,
         ),
