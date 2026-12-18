@@ -127,7 +127,7 @@ class PipelineStartRequest(BaseModel):
     slow_batch_interval_seconds: Optional[float] = Field(default=None, ge=0.0, description="Override for interval between batches")
     model: Optional[str] = Field(
         default=DEFAULT_FLASH_MODEL,
-        description="Gemini multimodal model identifier (e.g. gemini-3.8-flash, gemini-3.1-pro-preview)",
+        description="Gemini multimodal model identifier (e.g. gemini-4-hydrogen, gemini-4-neon)",
     )
     fingerprint_model: Optional[str] = Field(default=None)
     correlation_model: Optional[str] = Field(default=None)

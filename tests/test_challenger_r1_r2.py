@@ -74,12 +74,14 @@ class TestChallengerModelSelectionR1:
     """Stress tests for Gemini model configuration, propagation, and UI alignment (R1)."""
 
     def test_r1_settings_valid_models_supported(self):
-        """Verify Settings accepts gemini-3.8-flash and gemini-3.1-pro cleanly."""
-        s_flash = Settings(default_model="gemini-3.8-flash")
-        assert s_flash.default_model == "gemini-3.8-flash"
-        assert s_flash.get_fingerprint_model() == "gemini-3.8-flash"
-        assert s_flash.get_correlation_model() == "gemini-3.8-flash"
-        assert s_flash.get_extraction_model() == "gemini-3.8-flash"
+        """Verify Settings accepts default flash (gemini-4-hydrogen) and pro models cleanly."""
+        from recipeboxer.config import DEFAULT_FLASH_MODEL
+
+        s_flash = Settings(default_model=DEFAULT_FLASH_MODEL)
+        assert s_flash.default_model == DEFAULT_FLASH_MODEL
+        assert s_flash.get_fingerprint_model() == DEFAULT_FLASH_MODEL
+        assert s_flash.get_correlation_model() == DEFAULT_FLASH_MODEL
+        assert s_flash.get_extraction_model() == DEFAULT_FLASH_MODEL
 
         s_pro = Settings(
             default_model="gemini-3.1-pro",
@@ -93,9 +95,11 @@ class TestChallengerModelSelectionR1:
         assert s_pro.get_extraction_model() == "gemini-3.1-pro"
 
     def test_r1_pipeline_start_request_model_propagation(self):
-        """Verify PipelineStartRequest defaults to gemini-3.8-flash and accepts gemini-3.1-pro."""
+        """Verify PipelineStartRequest defaults to DEFAULT_FLASH_MODEL and accepts pro overrides."""
+        from recipeboxer.config import DEFAULT_FLASH_MODEL
+
         req_default = PipelineStartRequest(scans_dir="tests/fixtures/sample_cards")
-        assert req_default.model == "gemini-3.8-flash"
+        assert req_default.model == DEFAULT_FLASH_MODEL
 
         req_pro = PipelineStartRequest(
             scans_dir="tests/fixtures/sample_cards",

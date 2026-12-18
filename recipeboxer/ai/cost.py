@@ -40,6 +40,7 @@ class ModelPrice:
     input_per_mtok: float
     output_per_mtok: float
     thinking_per_mtok: float = 0.0
+    batch_discount: float = 0.5
     context_tier_threshold_tokens: Optional[int] = None
     input_per_mtok_high_tier: Optional[float] = None
     output_per_mtok_high_tier: Optional[float] = None
@@ -134,6 +135,11 @@ class PriceTable:
                     input_per_mtok=float(val.get("input_per_mtok", 0.0)),
                     output_per_mtok=float(val.get("output_per_mtok", 0.0)),
                     thinking_per_mtok=float(val.get("thinking_per_mtok", 0.0)),
+                    batch_discount=(
+                        float(val["batch_discount"])
+                        if val.get("batch_discount") is not None
+                        else 0.5
+                    ),
                     context_tier_threshold_tokens=(
                         int(val["context_tier_threshold_tokens"])
                         if val.get("context_tier_threshold_tokens") is not None

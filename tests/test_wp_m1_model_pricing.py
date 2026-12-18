@@ -77,10 +77,10 @@ def test_pricing_table_covers_profile_params_models():
 
 def test_quality_profile_stage_mappings():
     """Verify explicit stage-to-model assignments per WP-M1 specification."""
-    # Economy: all stages gemini-3.5-flash-lite except TRANSCRIBE/STRUCTURE gemini-3.8-flash
+    # Economy: all stages gemini-3.5-flash-lite except TRANSCRIBE/STRUCTURE gemini-4-hydrogen
     econ = QUALITY_PROFILES["economy"]
-    assert econ["TRANSCRIBE"] == "gemini-3.8-flash"
-    assert econ["STRUCTURE"] == "gemini-3.8-flash"
+    assert econ["TRANSCRIBE"] == "gemini-4-hydrogen"
+    assert econ["STRUCTURE"] == "gemini-4-hydrogen"
     assert econ["FINGERPRINT"] == "gemini-3.5-flash-lite"
     assert econ["SET_VERIFY"] == "gemini-3.5-flash-lite"
     assert econ["GROUNDING"] == "gemini-3.5-flash-lite"
@@ -88,26 +88,77 @@ def test_quality_profile_stage_mappings():
     assert econ["JUDGE"] == "gemini-3.5-flash-lite"
     assert econ["MODALITY"] == "gemini-3.5-flash-lite"
 
-    # Balanced: gemini-3.8-flash for all SUT stages, JUDGE gemini-3.1-pro-preview
+    # Balanced: gemini-4-hydrogen for all SUT stages, JUDGE gemini-4-neon
     bal = QUALITY_PROFILES["balanced"]
-    assert bal["FINGERPRINT"] == "gemini-3.8-flash"
-    assert bal["SET_VERIFY"] == "gemini-3.8-flash"
-    assert bal["TRANSCRIBE"] == "gemini-3.8-flash"
-    assert bal["STRUCTURE"] == "gemini-3.8-flash"
-    assert bal["GROUNDING"] == "gemini-3.8-flash"
-    assert bal["REPAIR"] == "gemini-3.8-flash"
-    assert bal["MODALITY"] == "gemini-3.8-flash"
-    assert bal["JUDGE"] == "gemini-3.1-pro-preview"
+    assert bal["FINGERPRINT"] == "gemini-4-hydrogen"
+    assert bal["SET_VERIFY"] == "gemini-4-hydrogen"
+    assert bal["TRANSCRIBE"] == "gemini-4-hydrogen"
+    assert bal["STRUCTURE"] == "gemini-4-hydrogen"
+    assert bal["GROUNDING"] == "gemini-4-hydrogen"
+    assert bal["REPAIR"] == "gemini-4-hydrogen"
+    assert bal["MODALITY"] == "gemini-4-hydrogen"
+    assert bal["JUDGE"] == "gemini-4-neon"
 
-    # Best: FINGERPRINT gemini-3.8-flash, SET_VERIFY/TRANSCRIBE/STRUCTURE/GROUNDING/REPAIR/JUDGE gemini-3.1-pro-preview
+    # Best: FINGERPRINT gemini-4-hydrogen, SET_VERIFY/TRANSCRIBE/STRUCTURE/GROUNDING/REPAIR/JUDGE gemini-4-neon
     best = QUALITY_PROFILES["best"]
-    assert best["FINGERPRINT"] == "gemini-3.8-flash"
-    assert best["SET_VERIFY"] == "gemini-3.1-pro-preview"
-    assert best["TRANSCRIBE"] == "gemini-3.1-pro-preview"
-    assert best["STRUCTURE"] == "gemini-3.1-pro-preview"
-    assert best["GROUNDING"] == "gemini-3.1-pro-preview"
-    assert best["REPAIR"] == "gemini-3.1-pro-preview"
-    assert best["JUDGE"] == "gemini-3.1-pro-preview"
+    assert best["FINGERPRINT"] == "gemini-4-hydrogen"
+    assert best["SET_VERIFY"] == "gemini-4-neon"
+    assert best["TRANSCRIBE"] == "gemini-4-neon"
+    assert best["STRUCTURE"] == "gemini-4-neon"
+    assert best["GROUNDING"] == "gemini-4-neon"
+    assert best["REPAIR"] == "gemini-4-neon"
+    assert best["JUDGE"] == "gemini-4-neon"
+
+
+def test_pricing_table_gemini4_and_legacy_models_with_batch_discount(tmp_path: Path):
+    """Verify Gemini 4 defaults, legacy Gemini 3 entries, and batch_discount pricing."""
+    assert DEFAULT_FLASH_MODEL == "gemini-4-hydrogen"
+    assert DEFAULT_PRO_MODEL == "gemini-4-neon"
+
+    table = PriceTable.load()
+
+    for model_id in (
+        "gemini-4-hydrogen",
+        "gemini-4-neon",
+        "gemini-3.8-flash",
+        "gemini-3.1-pro-preview",
+    ):
+        assert table.is_priced(model_id), f"Expected '{model_id}' to be priced"
+        price = table.prices[model_id]
+        assert price.batch_discount == pytest.approx(0.5)
+        cost = table.cost_usd(model_id, input_tokens=1_000_000, output_tokens=1_000_000, thinking_tokens=1_000_000)
+        assert cost is not None and cost > 0
+
+    hydrogen = table.prices["gemini-4-hydrogen"]
+    assert hydrogen.input_per_mtok == pytest.approx(1.50)
+    assert hydrogen.output_per_mtok == pytest.approx(7.50)
+    assert hydrogen.thinking_per_mtok == pytest.approx(7.50)
+    assert hydrogen.verified_on == "2026-12-17"
+
+    neon = table.prices["gemini-4-neon"]
+    assert neon.input_per_mtok == pytest.approx(3.00)
+    assert neon.output_per_mtok == pytest.approx(15.00)
+    assert neon.thinking_per_mtok == pytest.approx(15.00)
+    assert neon.verified_on == "2026-12-17"
+
+    # Custom TOML with explicit vs omitted batch_discount
+    custom_toml = tmp_path / "batch_pricing.toml"
+    custom_toml.write_text(
+        """
+["custom-with-discount"]
+input_per_mtok = 2.0
+output_per_mtok = 10.0
+batch_discount = 0.4
+
+["custom-default-discount"]
+input_per_mtok = 1.0
+output_per_mtok = 5.0
+""",
+        encoding="utf-8",
+    )
+    custom_table = PriceTable.load(custom_toml)
+    assert custom_table.prices["custom-with-discount"].batch_discount == pytest.approx(0.4)
+    assert custom_table.prices["custom-default-discount"].batch_discount == pytest.approx(0.5)
 
 
 def test_self_consistency_other_model_balanced():

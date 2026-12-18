@@ -20,10 +20,26 @@
 # available, and Google may use free-tier content to improve its products.
 
 [meta]
-table_version = "2.0.0"
-verified_on = "2026-10-14"
+table_version = "2.1.0"
+verified_on = "2026-12-17"
 source_url = "https://ai.google.dev/gemini-api/docs/pricing"
-comment = "Standard paid-tier rates; see header for promotional expiry dates."
+comment = "Standard paid-tier rates; includes Gemini 4 models and legacy Gemini 3 entries."
+
+["gemini-4-hydrogen"]
+input_per_mtok = 1.50
+output_per_mtok = 7.50
+thinking_per_mtok = 7.50
+batch_discount = 0.5
+verified_on = "2026-12-17"
+source_url = "https://ai.google.dev/gemini-api/docs/pricing#gemini-4-hydrogen"
+
+["gemini-4-neon"]
+input_per_mtok = 3.00
+output_per_mtok = 15.00
+thinking_per_mtok = 15.00
+batch_discount = 0.5
+verified_on = "2026-12-17"
+source_url = "https://ai.google.dev/gemini-api/docs/pricing#gemini-4-neon"
 
 ["gemini-3.8-flash"]
 input_per_mtok = 0.75
