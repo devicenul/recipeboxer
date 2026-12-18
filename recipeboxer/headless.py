@@ -15,6 +15,7 @@ Enforces:
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import os
@@ -755,7 +756,11 @@ async def run_headless_analysis(
         if grp_conf is not None:
             try:
                 from recipeboxer.correlation.linkmodel import recipe_confidence
-                rec_conf = recipe_confidence(grp_conf, r, len(cids))
+                card_fps = [session.fingerprints[cid] for cid in cids if cid in session.fingerprints]
+                if "fps" in inspect.signature(recipe_confidence).parameters:
+                    rec_conf = recipe_confidence(grp_conf, r, len(cids), fps=card_fps)
+                else:
+                    rec_conf = recipe_confidence(grp_conf, r, len(cids))
             except Exception as conf_exc:  # never fabricate: fall back to the grouping factor
                 logger.warning(f"recipe_confidence failed: {conf_exc}")
                 rec_conf = grp_conf

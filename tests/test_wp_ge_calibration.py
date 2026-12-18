@@ -229,3 +229,68 @@ class TestCalibrationFitAndSafety:
             assert "curves" in data
         finally:
             out_p.unlink(missing_ok=True)
+
+
+def test_build_xcal_rows_includes_unmatched_and_cv_temperature() -> None:
+    """Extraction calibration rows cover both matched + unmatched predictions and guard T1-T4 paths."""
+    import numpy as np
+    from evals.calibration_fit import build_xcal_rows_from_predictions, fit_recipe_model_with_cv
+
+    with pytest.raises(AssertionError, match="FORBIDDEN EVALUATION PATH"):
+        build_xcal_rows_from_predictions([], [], source_path="evals/vault/t3.gt.enc")
+
+    preds = [
+        {
+            "image_ids": ["c1"],
+            "group_conf": 0.90,
+            "recipe": {
+                "title": "Honey Biscuit Bake",
+                "sections": [
+                    {
+                        "ingredients": [
+                            {"original_text": "2 cups flour", "quantity": "2", "unit": "cups", "item": "flour"},
+                            {"original_text": "1 tbsp honey", "quantity": "1", "unit": "tbsp", "item": "honey"},
+                        ],
+                        "steps": [{"original_text": "Mix and bake 15 mins."}],
+                    }
+                ],
+            },
+        },
+        {
+            "image_ids": ["c2"],
+            "group_conf": 0.85,
+            "recipe": {
+                "title": "Phantom Grocery Scrap",
+                "sections": [
+                    {
+                        "ingredients": [{"original_text": "1 envelope dry soup"}],
+                        "steps": [{"original_text": "Buy stamps tomorrow."}],
+                    }
+                ],
+            },
+        },
+    ]
+    golds = [
+        {
+            "faces": ["c1"],
+            "structured": {
+                "title": "Honey Biscuit Bake",
+                "ingredients": ["2 cups flour", "1 tbsp honey"],
+                "directions": ["Mix and bake 15 mins."],
+            },
+        }
+    ]
+
+    rows = build_xcal_rows_from_predictions(preds, golds, deck_name="synth_xcal")
+    assert len(rows) == 2
+    by_matched = {r["matched"]: r for r in rows}
+    assert by_matched[True]["correct"] is True
+    assert by_matched[False]["correct"] is False
+
+    # CV temperature fitting handles overconfident synthetic logits smoothly
+    rng = np.random.default_rng(7)
+    X = rng.normal(size=(40, len(rows[0]["vec"])))
+    y = (rng.uniform(size=40) < 0.35).astype(float)
+    m = fit_recipe_model_with_cv(X, y, feature_names=rows[0]["feature_names"], l2=2.0, calibrate_temperature=True)
+    assert m.fitted
+    assert 0.25 <= m.temperature <= 6.0

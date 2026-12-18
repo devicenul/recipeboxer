@@ -452,6 +452,145 @@ def _load_pickle(path: Path) -> Any:
         return pickle.load(fh)  # noqa: S301 - agent-generated local caches only
 
 
+def fit_recipe_model_with_cv(
+    X: Sequence[Sequence[float]],
+    y: Sequence[Union[bool, float, int]],
+    feature_names: Optional[Sequence[str]] = None,
+    *,
+    l2: float = 1.0,
+    calibrate_temperature: bool = True,
+) -> Any:
+    """Fits the recipe-level LogisticModel and optional out-of-fold temperature scaling."""
+    from recipeboxer.correlation.linkmodel import RECIPE_FEATURES, LogisticModel
+
+    X_arr = np.asarray(X, dtype=float)
+    y_arr = np.asarray([1.0 if float(v) >= 0.5 else 0.0 for v in y], dtype=float)
+    if X_arr.ndim != 2 or len(X_arr) != len(y_arr) or len(y_arr) == 0:
+        raise ValueError("X and y must be non-empty 2D/1D arrays of equal length")
+    if feature_names is not None:
+        names = list(feature_names)
+    elif X_arr.shape[1] == 15:
+        names = list(RECIPE_FEATURES[:15])
+    else:
+        names = list(RECIPE_FEATURES[: X_arr.shape[1]])
+
+    model = LogisticModel(names).fit(X_arr, y_arr, l2=l2)
+    n = len(y_arr)
+    if calibrate_temperature and n >= 20 and 0.0 < float(y_arr.sum()) < float(n):
+        pos_idx = [i for i in range(n) if y_arr[i] >= 0.5]
+        neg_idx = [i for i in range(n) if y_arr[i] < 0.5]
+        n_folds = min(5, max(2, len(pos_idx), 2), min(len(pos_idx), len(neg_idx)))
+        if n_folds >= 2:
+            fold_of = np.zeros(n, dtype=int)
+            for k, idx in enumerate(pos_idx):
+                fold_of[idx] = k % n_folds
+            for k, idx in enumerate(neg_idx):
+                fold_of[idx] = k % n_folds
+            oof_logits = np.zeros(n, dtype=float)
+            valid = np.zeros(n, dtype=bool)
+            for f in range(n_folds):
+                tr = fold_of != f
+                va = fold_of == f
+                if 0.0 < float(y_arr[tr].sum()) < float(np.sum(tr)):
+                    fm = LogisticModel(names).fit(X_arr[tr], y_arr[tr], l2=l2)
+                    oof_logits[va] = fm.logit(X_arr[va])
+                    valid[va] = True
+            if bool(np.all(valid)):
+                model.fit_temperature_from_logits(oof_logits, y_arr)
+    return model
+
+
+def build_xcal_rows_from_predictions(
+    predictions: Sequence[Dict[str, Any]],
+    gold_recipes: Sequence[Dict[str, Any]],
+    *,
+    deck_name: str = "synthetic",
+    source_path: Optional[Union[str, Path]] = None,
+    min_overlap: float = 0.10,
+) -> List[Dict[str, Any]]:
+    """Builds extraction-calibration rows aligned strictly with evaluator.ece_all.
+
+    Includes BOTH matched and unmatched predictions (unmatched = incorrect) so the fitted
+    recipe confidence model does not inherit survivorship bias. Never touches T1-T4 or vault paths.
+    """
+    from evals.metrics.extraction import match_recipes_by_content, score_recipe
+    from recipeboxer.correlation.linkmodel import RECIPE_FEATURES, recipe_feature_vector
+    from recipeboxer.models.recipe import Recipe
+
+    if source_path is not None:
+        assert_not_forbidden_path(source_path)
+
+    pred_dicts: List[Dict[str, Any]] = []
+    parsed_recipes: List[Recipe] = []
+    cids_list: List[List[str]] = []
+    gconfs: List[Optional[float]] = []
+    fps_list: List[Optional[Sequence[Any]]] = []
+
+    for p in predictions:
+        rec_raw = p.get("recipe", p)
+        rr = rec_raw if isinstance(rec_raw, Recipe) else Recipe.model_validate(rec_raw)
+        cids = list(p.get("image_ids") or p.get("faces") or [])
+        gconf = p.get("group_conf", p.get("confidence"))
+        pred_dicts.append({"image_ids": cids, "recipe": rr.to_scoring_dict()})
+        parsed_recipes.append(rr)
+        cids_list.append(cids)
+        gconfs.append(float(gconf) if gconf is not None else None)
+        fps_list.append(p.get("fps"))
+
+    matched, unmatched_preds, _ = match_recipes_by_content(
+        pred_dicts, list(gold_recipes), min_overlap=min_overlap
+    )
+
+    rows: List[Dict[str, Any]] = []
+    for pi, gi, sim in matched:
+        gconf = gconfs[pi]
+        if gconf is None:
+            continue
+        rr = parsed_recipes[pi]
+        cids = cids_list[pi]
+        gold = gold_recipes[gi]
+        score_row = score_recipe(
+            pred=rr.to_scoring_dict(),
+            gold_structured=gold.get("structured"),
+            gold_verbatim=gold.get("verbatim"),
+        )
+        f1 = score_row.get("ingredient_f1")
+        correct = bool((sim >= 0.5) and (f1 is not None and f1 >= 0.7))
+        rows.append({
+            "deck": deck_name,
+            "chain": cids,
+            "group_conf": gconf,
+            "matched": True,
+            "sim": float(sim),
+            "ing_f1": float(f1) if f1 is not None else None,
+            "correct": correct,
+            "group_exact": bool(set(cids) == set(gold.get("faces") or [])),
+            "feature_names": list(RECIPE_FEATURES),
+            "vec": recipe_feature_vector(gconf, rr, len(cids), fps=fps_list[pi]),
+        })
+
+    for pi in unmatched_preds:
+        gconf = gconfs[pi]
+        if gconf is None:
+            continue
+        rr = parsed_recipes[pi]
+        cids = cids_list[pi]
+        rows.append({
+            "deck": deck_name,
+            "chain": cids,
+            "group_conf": gconf,
+            "matched": False,
+            "sim": 0.0,
+            "ing_f1": 0.0,
+            "correct": False,
+            "group_exact": False,
+            "feature_names": list(RECIPE_FEATURES),
+            "vec": recipe_feature_vector(gconf, rr, len(cids), fps=fps_list[pi]),
+        })
+
+    return rows
+
+
 def fit_up3_bundle(
     feats_dir: Union[str, Path],
     rows_dir: Optional[Union[str, Path]],
@@ -529,18 +668,32 @@ def fit_up3_bundle(
                 m.meta = {"n_fit": len(y), "pos_fit": int(sum(y)), "fit_decks": fit_decks}
                 models[k] = m
 
-    # recipe (extraction x grouping)
+    # recipe (extraction x grouping, matched + unmatched aligned with ece_all + OOF temperature)
     if xcal_files:
         X, y = [], []
+        feat_names: Optional[List[str]] = None
         for f in xcal_files:
             for r in _load_pickle(Path(f)):
                 if r.get("group_conf") is None:
                     continue
+                if feat_names is None and r.get("feature_names"):
+                    feat_names = list(r["feature_names"])
                 X.append(r["vec"])
                 y.append(1.0 if r["correct"] else 0.0)
         if len(y) >= 10 and 0 < sum(y) < len(y):
-            m = LogisticModel(RECIPE_FEATURES).fit(np.array(X), np.array(y), l2=lam["recipe"])
-            m.meta = {"n_fit": len(y), "pos_fit": int(sum(y)), "source": [Path(f).name for f in xcal_files]}
+            m = fit_recipe_model_with_cv(
+                X,
+                y,
+                feature_names=feat_names,
+                l2=lam["recipe"],
+                calibrate_temperature=True,
+            )
+            m.meta = {
+                "n_fit": len(y),
+                "pos_fit": int(sum(y)),
+                "temperature": m.temperature,
+                "source": [Path(f).name for f in xcal_files],
+            }
             models["recipe"] = m
 
     out = Path(output_path)
