@@ -147,6 +147,35 @@ describe('R2: Ingestion Controller & Session Manager', () => {
         expect.objectContaining({ default_tags: ['Dessert'] })
       );
     });
+
+    it('defaults to gemini-4-hydrogen and includes gemini-4-neon and backward-compatible options', () => {
+      const onChange = vi.fn();
+      render(
+        <ConfigPanel
+          config={{
+            mode: IngestionMode.PARALLEL,
+            max_concurrency: 5,
+          }}
+          onChange={onChange}
+        />
+      );
+
+      const select = screen.getByRole('combobox') as HTMLSelectElement;
+      expect(select.value).toBe('gemini-4-hydrogen');
+
+      const optionValues = Array.from(select.options).map((o) => o.value);
+      expect(optionValues[0]).toBe('gemini-4-hydrogen');
+      expect(optionValues[1]).toBe('gemini-4-neon');
+      expect(optionValues).toContain('gemini-3.8-flash');
+      expect(optionValues).toContain('gemini-3.5-flash-lite');
+      expect(optionValues).toContain('gemini-3.1-pro-preview');
+      expect(select.options[0].textContent).toBe('gemini-4-hydrogen (High Throughput, Recommended)');
+
+      fireEvent.change(select, { target: { value: 'gemini-4-neon' } });
+      expect(onChange).toHaveBeenCalledWith(
+        expect.objectContaining({ model: 'gemini-4-neon' })
+      );
+    });
   });
 
   describe('SourceSelector Directory Picker', () => {

@@ -288,6 +288,10 @@ describe('WP-F2: Settings UI, Usage Limits, Cost Estimator & Spend Meter', () =>
       // Now visible
       const fpInput = screen.getByLabelText(/Card Fingerprinting \(Stage 2\)/i) as HTMLInputElement;
       expect(fpInput).toBeInTheDocument();
+      expect(fpInput.placeholder).toContain('gemini-4-hydrogen');
+      const verifyInput = screen.getByLabelText(/Set-Level Verification \(Stage 3\)/i) as HTMLInputElement;
+      expect(verifyInput.placeholder).toContain('gemini-4-hydrogen');
+      expect(verifyInput.placeholder).toContain('gemini-4-neon');
       expect(fpInput.value).toBe('gemini-3.7-flash');
 
       fireEvent.change(fpInput, { target: { value: 'gemini-3.6-flash' } });
@@ -591,6 +595,7 @@ describe('WP-F2: Settings UI, Usage Limits, Cost Estimator & Spend Meter', () =>
       await waitFor(() => {
         expect(screen.getByText('$1.4500')).toBeInTheDocument();
         expect(screen.getByText('12 calls')).toBeInTheDocument();
+        expect(screen.getByText('gemini-4-hydrogen')).toBeInTheDocument();
       });
     });
   });

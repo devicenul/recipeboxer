@@ -428,7 +428,7 @@ export const AppContent: React.FC = () => {
 
       {/* Status Bar with live Spend Meter */}
       <StatusBar
-        model="gemini-3.8-flash"
+        model="gemini-4-hydrogen"
         mode={currentStatus.mode || 'parallel'}
         elapsedSeconds={currentStatus.elapsed_seconds}
         tokenUsage={currentStatus.token_usage}
