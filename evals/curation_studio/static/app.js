@@ -44,6 +44,64 @@ const PROBLEM_TAG_VALUES = [
   "unreadable_card",
 ];
 
+const VALID_TABS = new Set(["spotcheck", "outputs", "builder"]);
+const VALID_SPOTCHECK_MODES = new Set(["sample", "all", "unreviewed", "needs_edits"]);
+const VALID_OUTPUT_FILTERS = new Set(["all", "matched", "low_score", "unmatched", "omitted", "excluded"]);
+
+function parseInitialUrlParams() {
+  const qs = new URLSearchParams(window.location.search);
+  const rawTab = (qs.get("tab") || "").trim().toLowerCase();
+  const run = (qs.get("run") || "").trim() || null;
+  const rawTier = (qs.get("tier") || "").trim().toUpperCase();
+  const tier = rawTier || null;
+  const deck = (qs.get("deck") || "").trim() || null;
+  const rawMode = (qs.get("mode") || "").trim().toLowerCase();
+  const mode = VALID_SPOTCHECK_MODES.has(rawMode) ? rawMode : null;
+  const rawFilter = (qs.get("filter") || "").trim().toLowerCase();
+  const filter = VALID_OUTPUT_FILTERS.has(rawFilter) ? rawFilter : null;
+  const item = (qs.get("item") || "").trim() || null;
+  const session = (qs.get("session") || "").trim() || null;
+
+  let tab = "spotcheck";
+  if (VALID_TABS.has(rawTab)) {
+    tab = rawTab;
+  } else if (run || filter) {
+    tab = "outputs";
+  } else if (session) {
+    tab = "builder";
+  }
+  return { tab, run, tier, deck, mode, filter, item, session };
+}
+
+function syncUrlFromState() {
+  const params = new URLSearchParams();
+  params.set("tab", state.tab);
+  if (state.tab === "outputs") {
+    if (state.outputs.run) params.set("run", state.outputs.run);
+    if (state.outputs.deckId) params.set("deck", state.outputs.deckId);
+    if (state.outputs.filterMode) params.set("filter", state.outputs.filterMode);
+    const cur = state.outputs.items[state.outputs.selectedIndex];
+    if (cur && cur.item_key) params.set("item", cur.item_key);
+  } else if (state.tab === "spotcheck") {
+    if (state.spotcheck.tier) params.set("tier", state.spotcheck.tier);
+    if (state.spotcheck.deckId) params.set("deck", state.spotcheck.deckId);
+    if (state.spotcheck.mode) params.set("mode", state.spotcheck.mode);
+    const cur = state.spotcheck.items[state.spotcheck.selectedIndex];
+    if (cur && cur.recipe_id) params.set("item", cur.recipe_id);
+  } else if (state.tab === "builder") {
+    if (state.builder.draft && state.builder.draft.session_id) {
+      params.set("session", state.builder.draft.session_id);
+    }
+  }
+  try {
+    const query = params.toString();
+    const target = query ? `${window.location.pathname}?${query}` : window.location.pathname;
+    window.history.replaceState(null, "", target);
+  } catch {
+    // Ignore history API errors under constrained origins
+  }
+}
+
 function el(tag, attrs = {}, children = []) {
   const node = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -138,7 +196,7 @@ function confirmAction(title, description) {
 // ---------------------------------------------------------------------------
 // Tab Switching
 // ---------------------------------------------------------------------------
-function switchTab(tabName) {
+function switchTab(tabName, { loadDefault = true, syncUrl = true } = {}) {
   state.tab = tabName;
   const tabs = [
     ["spotcheck", "tab-spotcheck", "panel-spotcheck"],
@@ -156,18 +214,32 @@ function switchTab(tabName) {
     if (panel) panel.hidden = !active;
   }
 
-  if (tabName === "builder" && !state.builder.draft) {
-    loadBuilderSessions();
-  } else if (tabName === "outputs" && !state.outputs.runs.length) {
-    loadOutputRuns();
+  let loadingAsync = false;
+  if (loadDefault) {
+    if (tabName === "builder" && !state.builder.draft) {
+      loadingAsync = true;
+      loadBuilderSessions();
+    } else if (tabName === "outputs" && !state.outputs.runs.length) {
+      loadingAsync = true;
+      loadOutputRuns();
+    }
+  }
+  if (syncUrl && !loadingAsync) {
+    syncUrlFromState();
   }
 }
 
 // ---------------------------------------------------------------------------
 // Spot-Check Reviewer
 // ---------------------------------------------------------------------------
-async function loadSpotcheckTiers() {
+async function loadSpotcheckTiers(opts = {}) {
   try {
+    if (opts.mode && VALID_SPOTCHECK_MODES.has(opts.mode)) {
+      state.spotcheck.mode = opts.mode;
+      const modeSel = document.getElementById("sc-mode");
+      if (modeSel) modeSel.value = opts.mode;
+    }
+
     const data = await apiJson("/api/spotcheck/tiers");
     state.spotcheck.tiers = data.tiers || [];
     if (data.feedback_dir) {
@@ -180,11 +252,15 @@ async function loadSpotcheckTiers() {
       tierSel.appendChild(el("option", { value: t.tier, textContent: `${t.tier} (${t.decks.length} deck)` }));
     }
     if (state.spotcheck.tiers.length > 0) {
-      const preferred = state.spotcheck.tiers.find((t) => t.tier === "T3") || state.spotcheck.tiers[0];
+      const requestedTier = opts.tier ? String(opts.tier).toUpperCase() : null;
+      const preferred =
+        (requestedTier && state.spotcheck.tiers.find((t) => String(t.tier).toUpperCase() === requestedTier)) ||
+        state.spotcheck.tiers.find((t) => t.tier === "T3") ||
+        state.spotcheck.tiers[0];
       state.spotcheck.tier = preferred.tier;
       tierSel.value = preferred.tier;
-      populateDeckOptions(preferred);
-      await loadSpotcheckRecipes();
+      populateDeckOptions(preferred, opts.deck || null);
+      await loadSpotcheckRecipes(opts.item || null);
     } else {
       setStatus("No active vaults found", true);
     }
@@ -193,7 +269,7 @@ async function loadSpotcheckTiers() {
   }
 }
 
-function populateDeckOptions(tierEntry) {
+function populateDeckOptions(tierEntry, preferredDeckId = null) {
   const deckSel = document.getElementById("sc-deck");
   deckSel.replaceChildren();
   const decks = (tierEntry && tierEntry.decks) || [];
@@ -203,8 +279,10 @@ function populateDeckOptions(tierEntry) {
     );
   }
   if (decks.length > 0) {
-    state.spotcheck.deckId = decks[0].deck_id;
-    deckSel.value = decks[0].deck_id;
+    const chosenDeck =
+      (preferredDeckId && decks.find((d) => d.deck_id === preferredDeckId)) || decks[0];
+    state.spotcheck.deckId = chosenDeck.deck_id;
+    deckSel.value = chosenDeck.deck_id;
   }
 }
 
@@ -218,7 +296,11 @@ async function loadSpotcheckRecipes(keepRecipeId = null) {
 
     let nextIdx = 0;
     if (keepRecipeId) {
-      const found = state.spotcheck.items.findIndex((i) => i.recipe_id === keepRecipeId);
+      let found = state.spotcheck.items.findIndex((i) => i.recipe_id === keepRecipeId);
+      if (found < 0) {
+        const lower = String(keepRecipeId).toLowerCase();
+        found = state.spotcheck.items.findIndex((i) => String(i.recipe_id || "").toLowerCase() === lower);
+      }
       if (found >= 0) nextIdx = found;
     }
     state.spotcheck.selectedIndex = Math.min(nextIdx, Math.max(0, state.spotcheck.items.length - 1));
@@ -241,6 +323,7 @@ function updateProgressLabel() {
 }
 
 function renderSpotcheck() {
+  if (state.tab === "spotcheck") syncUrlFromState();
   updateProgressLabel();
   const listEl = document.getElementById("sc-recipe-list");
   listEl.replaceChildren();
@@ -652,8 +735,14 @@ async function submitGtEditor() {
 // ---------------------------------------------------------------------------
 // Final Output Review (Pipeline vs. GT Tab)
 // ---------------------------------------------------------------------------
-async function loadOutputRuns() {
+async function loadOutputRuns(opts = {}) {
   try {
+    if (opts.filter && VALID_OUTPUT_FILTERS.has(opts.filter)) {
+      state.outputs.filterMode = opts.filter;
+      const filterSel = document.getElementById("out-filter");
+      if (filterSel) filterSel.value = opts.filter;
+    }
+
     const data = await apiJson("/api/outputs/runs");
     state.outputs.runs = data.runs || [];
     const runSel = document.getElementById("out-run");
@@ -671,18 +760,22 @@ async function loadOutputRuns() {
         })
       );
     }
-    const chosen = state.outputs.runs[0];
+    const requestedRun = opts.run ? state.outputs.runs.find((r) => r.run === opts.run) : null;
+    const chosen = requestedRun || state.outputs.runs[0];
+    if (opts.run && !requestedRun) {
+      setStatus(`Run '${opts.run}' not found; showing ${chosen.run}`, true);
+    }
     state.outputs.run = chosen.run;
     state.outputs.tier = chosen.tier;
     runSel.value = chosen.run;
-    populateOutputDeckOptions(chosen);
-    await loadOutputCompare();
+    populateOutputDeckOptions(chosen, opts.deck || null);
+    await loadOutputCompare(opts.item || null);
   } catch (err) {
     setStatus(`Error loading eval runs: ${err.message}`, true);
   }
 }
 
-function populateOutputDeckOptions(runEntry) {
+function populateOutputDeckOptions(runEntry, preferredDeckId = null) {
   const deckSel = document.getElementById("out-deck");
   deckSel.replaceChildren();
   const decks = (runEntry && runEntry.decks) || [];
@@ -692,8 +785,10 @@ function populateOutputDeckOptions(runEntry) {
     );
   }
   if (decks.length > 0) {
-    state.outputs.deckId = decks[0].deck_id;
-    deckSel.value = decks[0].deck_id;
+    const chosenDeck =
+      (preferredDeckId && decks.find((d) => d.deck_id === preferredDeckId)) || decks[0];
+    state.outputs.deckId = chosenDeck.deck_id;
+    deckSel.value = chosenDeck.deck_id;
   }
 }
 
@@ -712,7 +807,12 @@ async function loadOutputCompare(keepKey = null) {
 
     let nextIdx = 0;
     if (keepKey) {
-      const found = state.outputs.items.findIndex((i) => i.item_key === keepKey);
+      const found = state.outputs.items.findIndex(
+        (i) =>
+          i.item_key === keepKey ||
+          (i.gold && i.gold.recipe_id === keepKey) ||
+          (i.pred && i.pred.pred_id === keepKey)
+      );
       if (found >= 0) nextIdx = found;
     }
     state.outputs.selectedIndex = Math.min(nextIdx, Math.max(0, state.outputs.items.length - 1));
@@ -723,6 +823,7 @@ async function loadOutputCompare(keepKey = null) {
 }
 
 function renderOutputs() {
+  if (state.tab === "outputs") syncUrlFromState();
   const c = state.outputs.counts;
   const countsEl = document.getElementById("out-counts-text");
   if (c) {
@@ -1045,7 +1146,9 @@ async function loadBuilderSessions(preferredSessionId = null) {
         })
       );
     }
-    const sid = preferredSessionId || state.builder.sessions[0].session_id;
+    const hasPreferred =
+      preferredSessionId && state.builder.sessions.some((s) => s.session_id === preferredSessionId);
+    const sid = hasPreferred ? preferredSessionId : state.builder.sessions[0].session_id;
     sel.value = sid;
     await openBuilderSession(sid);
   } catch (err) {
@@ -1167,6 +1270,7 @@ function renderBuilderValidation() {
 function renderBuilder() {
   const d = state.builder.draft;
   if (!d) return;
+  if (state.tab === "builder") syncUrlFromState();
 
   document.getElementById("b-tier").value = d.tier || "T4";
   document.getElementById("b-deck-id").value = d.deck_id || "d01";
@@ -1653,5 +1757,16 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  loadSpotcheckTiers();
+  const initial = parseInitialUrlParams();
+  if (initial.tab === "outputs") {
+    switchTab("outputs", { loadDefault: false, syncUrl: false });
+    loadOutputRuns({ run: initial.run, deck: initial.deck, filter: initial.filter, item: initial.item });
+    loadSpotcheckTiers();
+  } else if (initial.tab === "builder") {
+    switchTab("builder", { loadDefault: false, syncUrl: false });
+    loadBuilderSessions(initial.session);
+    loadSpotcheckTiers();
+  } else {
+    loadSpotcheckTiers({ tier: initial.tier, deck: initial.deck, mode: initial.mode, item: initial.item });
+  }
 });

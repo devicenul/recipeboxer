@@ -611,3 +611,50 @@ def test_final_output_review_isolates_excluded_gold_predictions(tmp_path: Path, 
     assert len(cmp_excl["items"]) == 1
     assert cmp_excl["items"][0]["match_status"] == "excluded_gold"
     assert cmp_excl["items"][0]["gold"]["recipe_id"] == "r002"
+
+
+def test_cli_build_studio_url_and_deep_link_flags(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert studio_cli.build_studio_url("127.0.0.1", 8765) == "http://127.0.0.1:8765"
+
+    out_url = studio_cli.build_studio_url(
+        "127.0.0.1",
+        8765,
+        run="phase3_t3_batch",
+        deck="d01",
+        filter_mode="low_score",
+    )
+    assert out_url == "http://127.0.0.1:8765/?tab=outputs&run=phase3_t3_batch&deck=d01&filter=low_score"
+
+    sc_url = studio_cli.build_studio_url(
+        "127.0.0.1",
+        8765,
+        tab="spotcheck",
+        tier="t3",
+        deck="d01",
+        mode="all",
+        item="r016",
+    )
+    assert sc_url == "http://127.0.0.1:8765/?tab=spotcheck&tier=T3&deck=d01&mode=all&item=r016"
+
+    builder_url = studio_cli.build_studio_url("127.0.0.1", 8765, session="sess_1")
+    assert builder_url == "http://127.0.0.1:8765/?tab=builder&session=sess_1"
+
+    opened_urls: List[str] = []
+    uvicorn_calls: List[tuple[Any, str, int]] = []
+    monkeypatch.setattr(studio_cli, "create_app", lambda **kwargs: "fake-app")
+    monkeypatch.setattr(studio_cli.webbrowser, "open", lambda u: opened_urls.append(u) or True)
+    monkeypatch.setattr(
+        studio_cli.uvicorn,
+        "run",
+        lambda app, host, port, log_level="info": uvicorn_calls.append((app, host, port)),
+    )
+
+    rc = studio_cli.main(["--open", "--run", "phase3_t3_batch", "--deck", "d01", "--filter", "all"])
+    assert rc == 0
+    expected = "http://127.0.0.1:8765/?tab=outputs&run=phase3_t3_batch&deck=d01&filter=all"
+    assert opened_urls == [expected]
+    assert uvicorn_calls == [("fake-app", "127.0.0.1", 8765)]
+    assert expected in capsys.readouterr().out
