@@ -39,6 +39,7 @@ from recipeboxer.models.pipeline import (
     PipelineState,
     PipelineStatus,
     ProgressMetrics,
+    ScanOrderMode,
     TokenUsage,
 )
 from recipeboxer.models.recipe import (
@@ -107,6 +108,7 @@ __all__ = [
     # Pipeline
     "PipelineState",
     "IngestionMode",
+    "ScanOrderMode",
     "ProgressMetrics",
     "TokenUsage",
     "PipelineStatus",

@@ -108,12 +108,14 @@ def _compute_aspect_ratio_diff(a: VisualFingerprint, b: VisualFingerprint) -> Op
 
 
 def _compute_capture_gap(a: VisualFingerprint, b: VisualFingerprint) -> Optional[float]:
-    """Computes signed capture time gap (t_b - t_a) in seconds."""
+    """Computes signed capture time gap (t_b - t_a) in seconds when both cards have EXIF timestamps."""
     meta_a = a.capture if a.capture else None
     meta_b = b.capture if b.capture else None
-    if meta_a and meta_b:
-        return capture_gap_seconds(meta_a, meta_b, signed=True)
-    return None
+    if not meta_a or not meta_b:
+        return None
+    if getattr(meta_a, "source", None) != "exif" or getattr(meta_b, "source", None) != "exif":
+        return None
+    return capture_gap_seconds(meta_a, meta_b, signed=True)
 
 
 def _compute_sort_adjacency(a: VisualFingerprint, b: VisualFingerprint) -> Optional[float]:

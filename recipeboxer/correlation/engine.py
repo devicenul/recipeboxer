@@ -23,7 +23,7 @@ from recipeboxer.config import get_settings
 from recipeboxer.correlation.background import DeckBackground
 from recipeboxer.correlation.calibration import DEFAULT_CALIBRATION_PATH, LinkCalibrator
 from recipeboxer.correlation.content import completeness_prior
-from recipeboxer.correlation.evidence import compute_raw_features, pair_evidence
+from recipeboxer.correlation.evidence import _compute_capture_gap, compute_raw_features, pair_evidence
 from recipeboxer.correlation.guards import (
     GATE_CAP,
     STRICT_MIN_SV_CONF,
@@ -36,6 +36,7 @@ from recipeboxer.correlation.guards import (
     sv_quality,
 )
 from recipeboxer.correlation.optimizer import path_cover
+from recipeboxer.correlation.ranking import capture_order_indices, normalize_scan_order_mode
 from recipeboxer.correlation.screening import top_k_candidates
 from recipeboxer.correlation.semantic import SetVerifier
 from recipeboxer.models.correlation import (
@@ -46,6 +47,7 @@ from recipeboxer.models.correlation import (
 )
 from recipeboxer.models.domain import VisualFingerprint
 from recipeboxer.models.failures import BudgetExceeded
+from recipeboxer.models.pipeline import ScanOrderMode
 
 logger = logging.getLogger(__name__)
 
@@ -318,6 +320,7 @@ class GroupingEngine:
         settings: Optional[Any] = None,
         embedder: Optional[Any] = None,
         toggles: Optional[FeatureToggles] = None,
+        scan_order_mode: Union[ScanOrderMode, str] = ScanOrderMode.UNORDERED,
     ) -> GroupingResult:
         """Groups a collection of card fingerprints into ordered recipe sequences and standalones.
 
@@ -329,12 +332,14 @@ class GroupingEngine:
             settings: Optional Settings instance. Defaults to get_settings().
             embedder: Optional text/multimodal embedder for top-k retrieval.
             toggles: Optional FeatureToggles. If None, reads RB_FEATURE_TOGGLES from environment.
+            scan_order_mode: Expected physical scan ordering mode (default ``"unordered"``).
 
         Returns:
             GroupingResult containing chains, proposals, evidence, verifications, and needs_review routing.
         """
         eff_settings = settings or get_settings()
         eff_toggles = toggles if toggles is not None else FeatureToggles.from_env()
+        eff_scan_order_mode = normalize_scan_order_mode(scan_order_mode)
         review_threshold = float(getattr(eff_settings, "grouping_review_threshold", 0.70))
 
         # Handle empty collection
@@ -388,7 +393,12 @@ class GroupingEngine:
         pair_fn = (lambda a, b: compute_raw_features(a, b, images=images)) if images else None
         background = DeckBackground.fit(fps, raw_pair_fn=pair_fn)
 
-        from recipeboxer.correlation.linkmodel import default_models, link_feature_vector, rank_feature_vector
+        from recipeboxer.correlation.linkmodel import (
+            card_descriptor,
+            default_models,
+            link_feature_vector,
+            rank_feature_vector,
+        )
 
         up3 = self.models if self.models is not None else default_models()
         pre_m, rank_m, link_m = up3.get("pre"), up3.get("rank"), up3.get("link")
@@ -418,6 +428,7 @@ class GroupingEngine:
                 images=images, feature_filter=_feat_filter,
                 pool_m=int(min(self.POOL_M_MAX, max(self.POOL_M, round(self.POOL_M_FRAC * len(fps))))),
                 k_min=self.K_MIN, k_max=self.K_MAX, p_keep=self.P_KEEP,
+                scan_order_mode=eff_scan_order_mode,
             )
             candidates_by_anchor = screening.candidates
             all_evidence = list(screening.evidence.values())
@@ -588,6 +599,15 @@ class GroupingEngine:
         guard_active = bool(use_ranked and can_verify and screening is not None and self.GUARDS_ENABLED)
         gate_counts: Dict[str, int] = {}
         link_rows: List[Tuple[Tuple[str, str], Any]] = []
+
+        # Sequential-mode positive-only tie-breaker setup (strictly subordinate to guards and SetVerifier).
+        seq_active = (eff_scan_order_mode == ScanOrderMode.SEQUENTIAL and eff_toggles.capture)
+        cap_pos: Dict[str, int] = {}
+        desc_cache: Dict[str, Dict[str, float]] = dict(screening.desc) if screening is not None else {}
+        if seq_active:
+            cap_order = capture_order_indices(fps)
+            cap_pos = {fps[idx].card_id: rank for rank, idx in enumerate(cap_order)}
+
         for ev in all_evidence:
             edge = (ev.a, ev.b)
             set_verified_outcome: Optional[bool] = None
@@ -616,6 +636,7 @@ class GroupingEngine:
                 p = float(lm.predict_proba(vec)[0])
             else:
                 p = calibrator.predict(ev, set_verified=set_verified_outcome)
+            gate: Optional[str] = None
             if guard_active:
                 gate = self._link_gate(edge, ev, fp_map, screening.desc, sv_q, rescue_pos, strict_mode)
                 if gate is not None:
@@ -624,6 +645,44 @@ class GroupingEngine:
                     ev.gate = gate
                     ev.p_link_ungated = round(p, 4)
                     p = min(p, GATE_CAP)
+
+            # Positive-only tie-breaker in sequential mode for delta == +1 (and tight EXIF gap <= 30s).
+            if seq_active and gate is None and edge not in verified_negative_edges:
+                a_id, b_id = edge
+                if cap_pos.get(b_id, -999) - cap_pos.get(a_id, 999) == 1:
+                    conflicts_sv = (
+                        edge not in verified_positive_edges
+                        and (n_out.get(a_id, 0) > 0 or n_into.get(b_id, 0) > 0)
+                    )
+                    fa, fb = fp_map.get(a_id), fp_map.get(b_id)
+                    if not conflicts_sv and fa is not None and fb is not None:
+                        guard_blocks = False
+                        if self.GUARDS_ENABLED:
+                            da = desc_cache.setdefault(a_id, card_descriptor(fa))
+                            db = desc_cache.setdefault(b_id, card_descriptor(fb))
+                            guard_blocks = (
+                                is_nonrecipe(da, fa)
+                                or is_nonrecipe(db, fb)
+                                or physical_conflict(ev)
+                                or starts_new_recipe(fa, fb, db)
+                            )
+                        if not guard_blocks:
+                            cap_a = getattr(fa, "capture", None)
+                            cap_b = getattr(fb, "capture", None)
+                            bonus = 0.0
+                            if cap_a is not None and cap_b is not None:
+                                if getattr(cap_a, "source", None) == "exif" and getattr(cap_b, "source", None) == "exif":
+                                    gap = _compute_capture_gap(fa, fb)
+                                    if gap is not None and 0.0 <= gap <= 30.0:
+                                        bonus = 0.05
+                                else:
+                                    idx_a = getattr(cap_a, "natural_sort_index", None)
+                                    idx_b = getattr(cap_b, "natural_sort_index", None)
+                                    if idx_a is not None and idx_b is not None and (idx_b - idx_a) == 1:
+                                        bonus = 0.03
+                            if bonus > 0.0:
+                                p = min(0.98, p + bonus)
+
             ev.p_link = round(p, 4)
             links[edge] = ev.p_link
             pair_ev_by_edge[edge] = ev
@@ -884,6 +943,7 @@ class GroupingEngine:
             "rescue_calls": len(rescue_verifications),
             "screening": "up3_ranked" if use_ranked else "legacy_top_k",
             "link_model": "up3_fitted" if use_link_model else "legacy_calibrator",
+            "scan_order_mode": eff_scan_order_mode.value,
             "domain_guard": dict(domain_report, strict_mode=strict_mode),
             "link_gates": dict(sorted(gate_counts.items())),
         }

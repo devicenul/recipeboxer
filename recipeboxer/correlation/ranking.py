@@ -19,17 +19,53 @@ from __future__ import annotations
 import math
 import os
 from concurrent.futures import ThreadPoolExecutor
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple, Union
 
 import numpy as np
 
 from recipeboxer.correlation.background import DeckBackground
 from recipeboxer.correlation.evidence import pair_evidence
 from recipeboxer.correlation.linkmodel import LogisticModel, card_descriptor, rank_feature_vector
+from recipeboxer.ingestion.capture import _extract_time_seconds
 from recipeboxer.models.correlation import PairEvidence
 from recipeboxer.models.domain import VisualFingerprint
+from recipeboxer.models.pipeline import ScanOrderMode
 
 Edge = Tuple[str, str]
+
+
+def normalize_scan_order_mode(scan_order_mode: Union[ScanOrderMode, str, None]) -> ScanOrderMode:
+    """Normalizes string or enum scan_order_mode values, defaulting None to UNORDERED."""
+    if scan_order_mode is None:
+        return ScanOrderMode.UNORDERED
+    if isinstance(scan_order_mode, ScanOrderMode):
+        return scan_order_mode
+    return ScanOrderMode(str(scan_order_mode).strip().lower())
+
+
+def capture_sort_key(fp: VisualFingerprint, cid: str) -> Tuple[int, float, int, str]:
+    """Deterministic capture-order sort key.
+
+    Orders by EXIF ``taken_at`` (including subseconds) when ``CaptureMeta.source == "exif"``
+    before ``natural_sort_index``, breaking ties by ``card_id`` so ordering is invariant to
+    input list permutation.
+    """
+    cap = getattr(fp, "capture", None)
+    if cap is not None:
+        nat_raw = getattr(cap, "natural_sort_index", None)
+        nat_idx = int(nat_raw) if nat_raw is not None else 0
+        if getattr(cap, "source", None) == "exif":
+            ts = _extract_time_seconds(cap)
+            if ts is not None:
+                return (0, float(ts), nat_idx, cid)
+        if nat_raw is not None:
+            return (1, 0.0, nat_idx, cid)
+    return (2, 0.0, 0, cid)
+
+
+def capture_order_indices(fps: List[VisualFingerprint]) -> List[int]:
+    """Returns indices into ``fps`` sorted in deterministic capture order."""
+    return sorted(range(len(fps)), key=lambda t: capture_sort_key(fps[t], fps[t].card_id))
 
 
 def _apply_filter(ev: PairEvidence, feature_filter: Optional[Callable[[str], bool]]) -> PairEvidence:
@@ -68,7 +104,9 @@ def ranked_candidates(
     k_max: int = 8,
     p_keep: float = 0.02,
     max_workers: int = 6,
+    scan_order_mode: Union[ScanOrderMode, str] = ScanOrderMode.UNORDERED,
 ) -> RankedScreening:
+    mode = normalize_scan_order_mode(scan_order_mode)
     out = RankedScreening()
     n = len(fps)
     ids = [fp.card_id for fp in fps]
@@ -94,24 +132,40 @@ def ranked_candidates(
         S[i, j] = zz
     out.pre_logit = S
 
-    # 2. Pool: top-M out U top-M in U capture neighbours.
+    # 2. Pool: top-M out U top-M in U capture neighbours (with scan_order_mode injections).
     m = min(pool_m, n - 1)
     pool: set = set()
     for i in range(n):
-        for j in np.argsort(-S[i], kind="stable")[:m]:
-            pool.add((i, int(j)))
+        top_out = sorted((j for j in range(n) if j != i), key=lambda j: (-float(S[i, j]), ids[j]))[:m]
+        for j in top_out:
+            pool.add((i, j))
     for j in range(n):
-        for i in np.argsort(-S[:, j], kind="stable")[:m]:
-            pool.add((int(i), j))
-    def _cap(t: int) -> int:
-        v = getattr(getattr(fps[t], "capture", None), "natural_sort_index", None)
-        return int(v) if v is not None else t
+        top_in = sorted((i for i in range(n) if i != j), key=lambda i: (-float(S[i, j]), ids[i]))[:m]
+        for i in top_in:
+            pool.add((i, j))
 
-    order = sorted(range(n), key=lambda t: (_cap(t), ids[t]))
+    order = capture_order_indices(fps)
+    rank_by_orig = {orig_idx: r for r, orig_idx in enumerate(order)}
     for r in range(n - 1):
         a, b = order[r], order[r + 1]
         pool.add((a, b))
         pool.add((b, a))
+
+    if mode == ScanOrderMode.SPLIT_STACK:
+        half = n // 2
+        for i in range(half):
+            j = i + half
+            if j < n:
+                a, b = order[i], order[j]
+                if a != b:
+                    pool.add((a, b))
+                    pool.add((b, a))
+    elif mode == ScanOrderMode.SPLIT_STACK_REVERSED:
+        for i in range(n):
+            j = n - 1 - i
+            if i != j:
+                a, b = order[i], order[j]
+                pool.add((a, b))
 
     # 3. Full evidence on the pool -> rank model.
     pool_sorted = sorted(pool, key=lambda t: (ids[t[0]], ids[t[1]]))
@@ -137,7 +191,10 @@ def ranked_candidates(
         out.rank_logit[edge] = float(zz)
         by_anchor[ev.a].append((float(zz), ev))
 
-    # 4. Adaptive-k candidate lists (relative cut on fitted probability).
+    # 4. Adaptive-k candidate lists (relative cut on fitted probability),
+    # guaranteeing retention of the immediate capture-order forward neighbor (r -> r+1)
+    # and mode-specific split-stack partners up to k_max.
+    orig_by_id = {cid: idx for idx, cid in enumerate(ids)}
     for cid, lst in by_anchor.items():
         lst.sort(key=lambda t: (-t[0], t[1].b))
         chosen: List[PairEvidence] = []
@@ -146,6 +203,42 @@ def ranked_candidates(
             if rank_i >= k_min and p < p_keep:
                 break
             chosen.append(ev)
+
+        r = rank_by_orig[orig_by_id[cid]]
+        required_targets: List[str] = []
+        if r + 1 < n:
+            required_targets.append(ids[order[r + 1]])
+        if mode == ScanOrderMode.SPLIT_STACK:
+            half = n // 2
+            if r < half and (r + half) < n:
+                required_targets.append(ids[order[r + half]])
+            elif n % 2 == 0 and r >= half:
+                required_targets.append(ids[order[r - half]])
+        elif mode == ScanOrderMode.SPLIT_STACK_REVERSED:
+            partner_r = n - 1 - r
+            if partner_r != r:
+                required_targets.append(ids[order[partner_r]])
+
+        if k_max > 0 and required_targets:
+            ev_by_target = {ev.b: ev for _, ev in lst}
+            protected: Set[str] = set()
+            for target_id in required_targets:
+                if any(ev.b == target_id for ev in chosen):
+                    protected.add(target_id)
+                    continue
+                target_ev = ev_by_target.get(target_id)
+                if target_ev is None:
+                    continue
+                if len(chosen) < k_max:
+                    chosen.append(target_ev)
+                    protected.add(target_id)
+                else:
+                    for idx in range(len(chosen) - 1, -1, -1):
+                        if chosen[idx].b not in protected:
+                            chosen[idx] = target_ev
+                            protected.add(target_id)
+                            break
+
         out.candidates[cid] = chosen
     out.stats = {
         "prefilter_pairs": float(len(rows)),

@@ -34,7 +34,7 @@ class FeaturePrior:
     domain_min: float
     domain_max: float
     num_bins: int = 20
-    prior_type: str = "folded_normal"  # folded_normal | exponential | beta | discrete | linear_ramp
+    prior_type: str = "folded_normal"  # folded_normal | exponential | beta | discrete | linear_ramp | short_gap
     prior_params: Dict[str, float] = field(default_factory=dict)
     var_threshold: float = 1e-4
 
@@ -73,6 +73,22 @@ class FeaturePrior:
         elif self.prior_type == "linear_ramp":
             # Linear ramp increasing from domain_min to domain_max
             densities = np.clip((centers - self.domain_min) / max(1e-6, self.domain_max - self.domain_min), 0.05, 1.0)
+        elif self.prior_type == "short_gap":
+            # Peaked at short positive capture gaps [0, peak_max], decaying smoothly for larger gaps
+            # with a non-zero tail floor so large gaps are never strongly penalized.
+            peak_max = float(self.prior_params.get("peak_max", 30.0))
+            tau = max(1e-6, float(self.prior_params.get("tau", 240.0)))
+            neg_tau = max(1e-6, float(self.prior_params.get("neg_tau", 45.0)))
+            floor = float(self.prior_params.get("floor", 0.15))
+            neg_peak = float(self.prior_params.get("neg_peak", 0.60))
+            densities = np.empty(len(centers), dtype=np.float64)
+            for i, c in enumerate(centers):
+                if 0.0 <= c <= peak_max:
+                    densities[i] = 1.0
+                elif c > peak_max:
+                    densities[i] = floor + (1.0 - floor) * math.exp(-(c - peak_max) / tau)
+                else:
+                    densities[i] = floor + max(0.0, neg_peak - floor) * math.exp(c / neg_tau)
         else:
             densities = np.ones(len(centers), dtype=np.float64)
 
@@ -125,9 +141,9 @@ DEFAULT_PRIORS: Dict[str, FeaturePrior] = {
         name="capture_gap",
         domain_min=-600.0,
         domain_max=1800.0,
-        num_bins=24,
-        prior_type="linear_ramp",
-        prior_params={},
+        num_bins=80,
+        prior_type="short_gap",
+        prior_params={"peak_max": 30.0, "tau": 240.0, "neg_tau": 45.0, "floor": 0.15},
         var_threshold=1.0,
     ),
     "sort_adjacency": FeaturePrior(
@@ -336,6 +352,7 @@ class DeckBackground:
         if priors:
             active_priors.update(priors)
 
+        fps = sorted(fps, key=lambda fp: getattr(fp, "card_id", ""))
         n = len(fps)
         if n < 2:
             return cls(distributions={}, priors=active_priors, card_substrates=[], deck_size=n)
@@ -583,6 +600,8 @@ class DeckBackground:
             llr = max(-1.2, llr)
         elif name == "content_xref":
             llr = max(-0.2, llr)
+        elif name == "capture_gap":
+            llr = max(-0.5, llr)
         elif name in ("sentence_continuity", "step_continuity", "ocr_cue", "marker_evidence"):
             llr = max(-1.5, llr)
 
