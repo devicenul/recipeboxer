@@ -25,7 +25,7 @@ try:
 except ImportError:
     import tomli as tomllib  # type: ignore
 
-from recipeboxer.ai.client import LLMStage, UsageLedger, UsageRecord, UsageTokens
+from recipeboxer.ai.client import ImagePart, LLMStage, TextPart, UsageLedger, UsageRecord, UsageTokens
 from recipeboxer.config import DEFAULT_FLASH_MODEL, QUALITY_PROFILES, get_settings
 from recipeboxer.models.failures import BudgetExceeded, BudgetUnpriced, FailureReason, StageUnavailableError
 
@@ -187,6 +187,7 @@ class PriceTable:
         input_tokens: int,
         output_tokens: int,
         thinking_tokens: int = 0,
+        is_batch: bool = False,
     ) -> Optional[float]:
         """Calculates total call cost in USD.
 
@@ -195,6 +196,7 @@ class PriceTable:
             input_tokens: Prompt/input token count.
             output_tokens: Output/candidate token count.
             thinking_tokens: Reasoning/thinking token count.
+            is_batch: Whether the call ran via Gemini Batch API (applies model batch_discount).
 
         Returns:
             Calculated cost in USD as float, or None if the model is unpriced (with warning logged).
@@ -230,7 +232,26 @@ class PriceTable:
             + (max(0, output_tokens) / 1_000_000.0) * out_rate
             + (max(0, thinking_tokens) / 1_000_000.0) * think_rate
         )
+        if is_batch:
+            cost *= mp.batch_discount
         return float(cost)
+
+    def compute_cost(
+        self,
+        model: str,
+        input_tokens: int,
+        output_tokens: int,
+        thinking_tokens: int = 0,
+        is_batch: bool = False,
+    ) -> Optional[float]:
+        """Alias for cost_usd() supporting batch discount calculation."""
+        return self.cost_usd(
+            model=model,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            thinking_tokens=thinking_tokens,
+            is_batch=is_batch,
+        )
 
 
 class CostLedger(UsageLedger):
@@ -262,14 +283,17 @@ class CostLedger(UsageLedger):
         request_fingerprint: Optional[str] = None,
         attempts: int = 1,
         metadata: Optional[Dict[str, Any]] = None,
+        is_batch: bool = False,
     ) -> None:
         """Records an LLM generation call, calculates its USD cost, and updates totals."""
         stage_str = stage.value if isinstance(stage, Enum) else str(stage)
+        eff_is_batch = bool(is_batch or (metadata or {}).get("is_batch", False))
         cost = self.prices.cost_usd(
             model=model,
             input_tokens=usage.input_tokens,
             output_tokens=usage.output_tokens,
             thinking_tokens=usage.thinking_tokens,
+            is_batch=eff_is_batch,
         )
 
         if cost is not None:
@@ -281,6 +305,7 @@ class CostLedger(UsageLedger):
 
         meta = dict(metadata or {})
         meta["cost_usd"] = cost
+        meta["is_batch"] = eff_is_batch
 
         record = UsageRecord(
             stage=stage_str,
@@ -289,6 +314,7 @@ class CostLedger(UsageLedger):
             latency_ms=latency_ms,
             request_fingerprint=request_fingerprint or "",
             attempts=attempts,
+            is_batch=eff_is_batch,
             metadata=meta,
         )
         # Store cost_usd attribute directly on record for convenient access
@@ -308,6 +334,7 @@ class CostLedger(UsageLedger):
                     "total_tokens": usage.total_tokens,
                     "latency_ms": latency_ms,
                     "attempts": attempts,
+                    "is_batch": eff_is_batch,
                     "timestamp": record.timestamp.isoformat(),
                 }
                 if cost is not None:
@@ -602,6 +629,118 @@ class BudgetGuard:
                     },
                 )
 
+    def check_before_batch(
+        self,
+        ledger: CostLedger,
+        est_usd: Optional[float] = 0.0,
+        models: Optional[Sequence[str]] = None,
+        n_requests: Optional[int] = None,
+    ) -> None:
+        """Pre-submission guard checking max_calls and spend_cap_usd before launching a batch job."""
+        current_calls = getattr(ledger, "calls", 0)
+        current_usd = getattr(ledger, "total_usd", 0.0)
+        batch_calls = n_requests if n_requests is not None else (len(models) if models is not None else 1)
+
+        if self.max_calls is not None and (
+            current_calls >= self.max_calls
+            or (batch_calls > 0 and current_calls + batch_calls > self.max_calls)
+        ):
+            msg = (
+                f"Budget guard tripped before batch: max_calls limit of {self.max_calls} "
+                f"would be exceeded (calls={current_calls}, batch_calls={batch_calls})."
+            )
+            logger.warning(msg)
+            raise BudgetExceeded(
+                msg,
+                details={
+                    "cap_usd": self.cap_usd,
+                    "max_calls": self.max_calls,
+                    "current_usd": current_usd,
+                    "calls": current_calls,
+                    "batch_calls": batch_calls,
+                    "breach": "max_calls",
+                },
+            )
+
+        if self.cap_usd is not None:
+            prices = getattr(ledger, "prices", None)
+            if prices is None or not getattr(prices, "prices", {}):
+                msg = (
+                    f"Budget guard cannot enforce cap_usd=${self.cap_usd:.4f} before batch: "
+                    f"price table is empty or uninitialized (BUDGET_UNPRICED)."
+                )
+                logger.error(msg)
+                raise BudgetUnpriced(
+                    msg,
+                    details={"cap_usd": self.cap_usd, "breach": "BUDGET_UNPRICED", "reason": "empty_price_table"},
+                )
+
+            unpriced_calls = getattr(ledger, "unpriced_calls", 0)
+            if unpriced_calls > 0:
+                msg = (
+                    f"Budget guard cannot enforce cap_usd=${self.cap_usd:.4f} before batch: "
+                    f"{unpriced_calls} prior calls were unpriced (BUDGET_UNPRICED)."
+                )
+                logger.error(msg)
+                raise BudgetUnpriced(
+                    msg,
+                    details={
+                        "cap_usd": self.cap_usd,
+                        "unpriced_calls": unpriced_calls,
+                        "breach": "BUDGET_UNPRICED",
+                        "reason": "prior_unpriced_calls",
+                    },
+                )
+
+            for m in (models or ()):
+                if not prices.is_priced(m):
+                    msg = (
+                        f"Budget guard cannot enforce cap_usd=${self.cap_usd:.4f} before batch: "
+                        f"model '{m}' is not priced in pricing table (BUDGET_UNPRICED)."
+                    )
+                    logger.error(msg)
+                    raise BudgetUnpriced(
+                        msg,
+                        details={"cap_usd": self.cap_usd, "model": m, "breach": "BUDGET_UNPRICED", "reason": "unpriced_model"},
+                    )
+
+            if est_usd is None:
+                msg = (
+                    f"Budget guard cannot enforce cap_usd=${self.cap_usd:.4f} before batch: "
+                    f"batch cost estimate is unavailable due to unpriced model (BUDGET_UNPRICED)."
+                )
+                logger.error(msg)
+                raise BudgetUnpriced(
+                    msg,
+                    details={"cap_usd": self.cap_usd, "breach": "BUDGET_UNPRICED", "reason": "unpriced_batch_estimate"},
+                )
+
+            eff_est = max(0.0, float(est_usd))
+            projected = current_usd + eff_est
+            if (
+                projected > self.cap_usd
+                or (self.cap_usd == 0.0 and (current_calls > 0 or batch_calls > 0))
+                or (current_usd >= self.cap_usd and self.cap_usd > 0.0)
+            ):
+                msg = (
+                    f"Budget guard tripped before batch: cap of ${self.cap_usd:.4f} USD exceeded "
+                    f"(current spend=${current_usd:.4f}, estimated batch=${eff_est:.4f}, projected=${projected:.4f})."
+                )
+                logger.warning(msg)
+                raise BudgetExceeded(
+                    msg,
+                    details={
+                        "cap_usd": self.cap_usd,
+                        "max_calls": self.max_calls,
+                        "current_usd": current_usd,
+                        "est_usd": eff_est,
+                        "projected_usd": projected,
+                        "calls": current_calls,
+                        "batch_calls": batch_calls,
+                        "breach": "spend_cap_usd",
+                    },
+                )
+
 
 # Base token assumptions per stage and profile for cost estimation (Plan §7.1)
 DEFAULT_STAGE_ASSUMPTIONS: Dict[str, Dict[str, Dict[str, int]]] = {
@@ -774,6 +913,75 @@ def estimate_run_cost(
     }
 
 
+def estimate_batch_cost(
+    requests: Sequence[Any],
+    price_table: Optional[PriceTable] = None,
+) -> Optional[float]:
+    """Estimates total discounted USD cost for a sequence of LLMRequests submitted via Batch API.
+
+    Returns 0.0 for empty request lists, or None if any request targets an unpriced model.
+    """
+    if not requests:
+        return 0.0
+
+    prices = price_table if price_table is not None else PriceTable.load()
+    total_usd = 0.0
+
+    for req in requests:
+        stage_raw = getattr(req, "stage", "STRUCTURE")
+        stage_str = (stage_raw.value if hasattr(stage_raw, "value") else str(stage_raw)).upper()
+        stage_defaults = DEFAULT_STAGE_ASSUMPTIONS["balanced"].get(
+            stage_str,
+            {"input_tokens": 1000, "output_tokens": 500, "thinking_tokens": 0},
+        )
+        meta = getattr(req, "metadata", None) or {}
+
+        if "est_input_tokens" in meta:
+            est_in = max(0, int(meta["est_input_tokens"]))
+        else:
+            sys_chars = len(getattr(req, "system_instruction", None) or "")
+            text_chars = sys_chars
+            image_count = 0
+            for part in getattr(req, "parts", []) or []:
+                if isinstance(part, TextPart):
+                    text_chars += len(part.text)
+                elif isinstance(part, ImagePart):
+                    image_count += 1
+            text_tokens = int(math.ceil(text_chars / 4.0)) if text_chars > 0 else 0
+            image_tokens = image_count * 512
+            est_in = text_tokens + image_tokens
+            if est_in == 0:
+                est_in = stage_defaults["input_tokens"]
+
+        if "est_output_tokens" in meta:
+            est_out = max(0, int(meta["est_output_tokens"]))
+        else:
+            est_out = stage_defaults["output_tokens"]
+            max_out = getattr(req, "max_output_tokens", None)
+            if max_out is not None:
+                est_out = min(est_out, max(0, int(max_out)))
+
+        if "est_thinking_tokens" in meta:
+            est_think = max(0, int(meta["est_thinking_tokens"]))
+        elif getattr(req, "thinking_budget", None) is not None:
+            est_think = max(0, int(req.thinking_budget))
+        else:
+            est_think = stage_defaults["thinking_tokens"]
+
+        call_cost = prices.cost_usd(
+            model=getattr(req, "model", DEFAULT_FLASH_MODEL),
+            input_tokens=est_in,
+            output_tokens=est_out,
+            thinking_tokens=est_think,
+            is_batch=True,
+        )
+        if call_cost is None:
+            return None
+        total_usd += call_cost
+
+    return float(total_usd)
+
+
 __all__ = [
     "ModelPrice",
     "PriceTable",
@@ -782,5 +990,6 @@ __all__ = [
     "BudgetExceeded",
     "BudgetUnpriced",
     "estimate_run_cost",
+    "estimate_batch_cost",
     "DEFAULT_STAGE_ASSUMPTIONS",
 ]

@@ -11,7 +11,7 @@ import sqlite3
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Sequence, Union
 
 from recipeboxer.config import get_settings
 from recipeboxer.models.pipeline import PipelineState, ProgressMetrics, TokenUsage
@@ -139,6 +139,22 @@ class SessionStore:
             """)
             cur.execute("CREATE INDEX IF NOT EXISTS idx_session_recipes_sid ON session_recipes(session_id);")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_session_recipes_rid ON session_recipes(recipe_id);")
+
+            # 5. Batch Jobs table (crash-safe Gemini Batch API job tracking)
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS batch_jobs (
+                    job_name TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    stage TEXT,
+                    model TEXT,
+                    state TEXT NOT NULL,
+                    request_ids_json TEXT NOT NULL,
+                    metadata_json TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+            """)
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_batch_jobs_sid ON batch_jobs(session_id);")
             cur.close()
 
     # --- Session Operations ---
@@ -457,6 +473,7 @@ class SessionStore:
                 cur.execute("DELETE FROM session_cards WHERE session_id = ?;", (session_id,))
                 cur.execute("DELETE FROM session_proposals WHERE session_id = ?;", (session_id,))
                 cur.execute("DELETE FROM session_recipes WHERE session_id = ?;", (session_id,))
+                cur.execute("DELETE FROM batch_jobs WHERE session_id = ?;", (session_id,))
                 cur.execute("DELETE FROM sessions WHERE session_id = ?;", (session_id,))
                 return cur.rowcount > 0
             finally:
@@ -763,6 +780,88 @@ class SessionStore:
             finally:
                 cur.close()
 
+    # --- Batch Job Persistence ---
+
+    def save_batch_job(
+        self,
+        session_id: str,
+        job_name: str,
+        request_ids: Optional[Sequence[str]] = None,
+        state: str = "JOB_STATE_PENDING",
+        *,
+        stage: Optional[str] = None,
+        model: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """Inserts or updates a Gemini Batch API job record for crash-safe tracking."""
+        now_str = _utc_now_iso()
+        req_ids_json = json.dumps([str(r) for r in (request_ids or [])])
+        meta_json = json.dumps(metadata or {}, default=str)
+        state_str = state.value if hasattr(state, "value") else str(state)
+
+        with self._lock:
+            cur = self._conn.cursor()
+            try:
+                cur.execute(
+                    """
+                    INSERT INTO batch_jobs (
+                        job_name, session_id, stage, model, state,
+                        request_ids_json, metadata_json, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(job_name) DO UPDATE SET
+                        session_id = excluded.session_id,
+                        stage = COALESCE(excluded.stage, batch_jobs.stage),
+                        model = COALESCE(excluded.model, batch_jobs.model),
+                        state = excluded.state,
+                        request_ids_json = excluded.request_ids_json,
+                        metadata_json = excluded.metadata_json,
+                        updated_at = excluded.updated_at;
+                    """,
+                    (
+                        str(job_name),
+                        str(session_id),
+                        stage,
+                        model,
+                        state_str,
+                        req_ids_json,
+                        meta_json,
+                        now_str,
+                        now_str,
+                    ),
+                )
+            finally:
+                cur.close()
+
+    def get_batch_jobs(self, session_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Retrieves persisted batch job records, optionally filtered by session_id."""
+        with self._lock:
+            cur = self._conn.cursor()
+            try:
+                if session_id is not None:
+                    cur.execute(
+                        "SELECT * FROM batch_jobs WHERE session_id = ? ORDER BY created_at ASC;",
+                        (str(session_id),),
+                    )
+                else:
+                    cur.execute("SELECT * FROM batch_jobs ORDER BY created_at ASC;")
+                rows = cur.fetchall()
+            finally:
+                cur.close()
+
+        jobs: List[Dict[str, Any]] = []
+        for r in rows:
+            item = dict(r)
+            try:
+                item["request_ids"] = json.loads(item.get("request_ids_json") or "[]")
+            except Exception:
+                item["request_ids"] = []
+            try:
+                item["metadata"] = json.loads(item.get("metadata_json") or "{}")
+            except Exception:
+                item["metadata"] = {}
+            jobs.append(item)
+        return jobs
+
     def clear(self) -> None:
         """Clears all sessions, cards, proposals, and recipes from the store."""
         with self._lock:
@@ -771,6 +870,7 @@ class SessionStore:
                 cur.execute("DELETE FROM session_cards;")
                 cur.execute("DELETE FROM session_proposals;")
                 cur.execute("DELETE FROM session_recipes;")
+                cur.execute("DELETE FROM batch_jobs;")
                 cur.execute("DELETE FROM sessions;")
             finally:
                 cur.close()
@@ -846,6 +946,33 @@ class SessionStore:
     async def aget_card_path(self, card_id: str, session_id: Optional[str] = None) -> Optional[str]:
         """Asynchronously get card image path."""
         return await asyncio.to_thread(self.get_card_path, card_id, session_id)
+
+    async def asave_batch_job(
+        self,
+        session_id: str,
+        job_name: str,
+        request_ids: Optional[Sequence[str]] = None,
+        state: str = "JOB_STATE_PENDING",
+        *,
+        stage: Optional[str] = None,
+        model: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """Asynchronously save or update a batch job record."""
+        await asyncio.to_thread(
+            self.save_batch_job,
+            session_id,
+            job_name,
+            request_ids,
+            state,
+            stage=stage,
+            model=model,
+            metadata=metadata,
+        )
+
+    async def aget_batch_jobs(self, session_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Asynchronously get persisted batch job records."""
+        return await asyncio.to_thread(self.get_batch_jobs, session_id)
 
     async def __aenter__(self) -> SessionStore:
         return self

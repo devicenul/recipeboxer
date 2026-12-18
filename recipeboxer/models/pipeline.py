@@ -138,6 +138,10 @@ class PipelineStartRequest(BaseModel):
         default=ScanOrderMode.UNORDERED,
         description="Expected physical scan ordering of cards in the batch",
     )
+    use_batch_api: bool = Field(
+        default=False,
+        description="Use Gemini Batch API (50% cost discount) instead of realtime concurrent calls",
+    )
     auto_approve: bool = Field(default=False, description="Auto-approve correlation proposals for headless/test runs")
 
     def model_post_init(self, __context: Any) -> None:

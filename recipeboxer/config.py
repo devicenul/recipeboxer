@@ -195,6 +195,10 @@ class Settings(BaseSettings):
         default="balanced",
         description="Active quality profile ('economy', 'balanced', 'best')",
     )
+    use_batch_api: bool = Field(
+        default=False,
+        description="Use Gemini Batch API (50% cost discount, asynchronous job polling) for batchable stages",
+    )
 
     # --- Budget & Spend Cap Settings (WP-B1) ---
     spend_cap_usd: Optional[float] = Field(
