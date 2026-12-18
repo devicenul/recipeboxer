@@ -1,5 +1,5 @@
 import React from 'react';
-import { Check, UserX, ArrowLeftRight, X, Sparkles, Maximize2, AlertTriangle } from 'lucide-react';
+import { Check, UserX, ArrowLeftRight, X, Sparkles, Maximize2, AlertTriangle, Scissors, Layers } from 'lucide-react';
 import { CorrelationProposal } from '../../types/hitl';
 import { CardViewerCanvas } from '../viewer/CardViewerCanvas';
 import { VisualToolbar } from '../viewer/VisualToolbar';
@@ -23,6 +23,7 @@ export interface RapidQueueCardProps {
   onReorderGroup?: (order: string[]) => void;
   onDetachCard?: (cardId: string) => void;
   onOpenInspectionModal?: () => void;
+  onSplitMultiRecipePage?: () => void;
 }
 
 export const RapidQueueCard: React.FC<RapidQueueCardProps> = ({
@@ -39,6 +40,7 @@ export const RapidQueueCard: React.FC<RapidQueueCardProps> = ({
   onReorderGroup,
   onDetachCard,
   onOpenInspectionModal,
+  onSplitMultiRecipePage,
 }) => {
   const viewer = useImageViewer();
 
@@ -76,6 +78,42 @@ export const RapidQueueCard: React.FC<RapidQueueCardProps> = ({
               <AlertTriangle className="w-3.5 h-3.5" />
               <span>Likely Non-Recipe</span>
             </span>
+          )}
+          {proposal.contains_multiple_recipes && (
+            <span
+              role="status"
+              aria-label="Multi-Recipe Page"
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-lg bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 dark:border-amber-800"
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>
+                Multi-Recipe Page
+                {proposal.recipe_count_estimate && proposal.recipe_count_estimate > 1
+                  ? ` (${proposal.recipe_count_estimate})`
+                  : ''}
+              </span>
+            </span>
+          )}
+          {proposal.regions && proposal.regions.length > 0 && (
+            <span
+              role="status"
+              aria-label="Split Recipe Region"
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-lg bg-teal-100 text-teal-800 dark:bg-teal-950 dark:text-teal-300 border border-teal-300 dark:border-teal-800"
+            >
+              <Scissors className="w-3.5 h-3.5" />
+              <span>{proposal.regions[0].label || proposal.regions[0].region_id}</span>
+            </span>
+          )}
+          {onSplitMultiRecipePage && (
+            <button
+              type="button"
+              onClick={onSplitMultiRecipePage}
+              className="flex items-center gap-1.5 px-3 py-1 text-xs font-semibold rounded-lg bg-amber-50 text-amber-800 hover:bg-amber-100 dark:bg-amber-950/60 dark:text-amber-300 dark:hover:bg-amber-900/70 border border-amber-200 dark:border-amber-800 transition-colors cursor-pointer"
+              title="Split this page into multiple recipe regions"
+            >
+              <Scissors className="w-3.5 h-3.5" />
+              <span>Split Page</span>
+            </button>
           )}
           {groupedCardIds.length > 2 && onOpenInspectionModal && (
             <button
