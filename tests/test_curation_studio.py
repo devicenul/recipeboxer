@@ -543,6 +543,7 @@ def test_final_output_review_compare_filters_and_feedback_persistence(tmp_path: 
 
     # Save an output review note strictly outside repo_root
     matched_item = next(i for i in cmp_all["items"] if i["match_status"] == "matched")
+    assert matched_item["metrics"]["qty_unit_match"] is not None
     rev_res = client.post(
         "/api/outputs/review",
         json={

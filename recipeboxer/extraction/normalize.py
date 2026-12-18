@@ -201,6 +201,12 @@ _LEADING_QTY_UNIT_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Matches leading unmeasured culinary units like 'pinch salt', 'a pinch of nutmeg', 'dash of cayenne'.
+_LEADING_UNMEASURED_UNIT_RE = re.compile(
+    r"^(?:(?:a|one)\s+)?(pinch|dash)(?:\s+of)?(?=\s+[a-zA-Z]|$)",
+    re.IGNORECASE,
+)
+
 # Words indicating ambiguous or non-numeric quantities
 AMBIGUOUS_QUANTITY_WORDS = {
     "pinch",
@@ -424,6 +430,14 @@ def normalize_ingredient_line(line: IngredientLine, prev_unit: Optional[str] = N
     has_ditto_in_text = bool(_DITTO_LEADING_RE.match(norm_text.strip()))
     if norm_unit is None and prev_unit and (is_ditto_unit(line.unit) or has_ditto_in_text):
         norm_unit = prev_unit
+
+    # Preserve leading unmeasured culinary units ('pinch', 'dash') without fabricating a numeric quantity
+    if norm_unit is None:
+        unm = _LEADING_UNMEASURED_UNIT_RE.match(norm_text.strip())
+        if unm:
+            norm_unit = unm.group(1).lower()
+        elif line.note and line.note.strip().lower() in ("pinch", "dash"):
+            norm_unit = line.note.strip().lower()
 
     # Expand ditto token in normalized_text when norm_unit is known (preserving original_text verbatim)
     if has_ditto_in_text and norm_unit:

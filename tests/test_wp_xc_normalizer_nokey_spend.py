@@ -451,6 +451,57 @@ class TestWPXCDomainNormalizers:
         # Unrecognized item echo ('persimmon' in 'tart persimmons') stripped
         assert ings[8].normalized_unit is None
 
+    def test_hyphenated_units_archaic_tea_and_pinch_dash(self):
+        recipe = Recipe(
+            title="Pound Cake & Spice Notes",
+            sections=[
+                RecipeSection(
+                    ingredients=[
+                        IngredientLine(original_text="1-lb. of sugar", item="sugar"),
+                        IngredientLine(original_text="1-lb of butter", item="butter"),
+                        IngredientLine(original_text="1-2 cups flour", item="flour"),
+                        IngredientLine(original_text="1 tea ginger", item="ginger"),
+                        IngredientLine(original_text="1/2 tea nutmeg", item="nutmeg"),
+                        IngredientLine(original_text="1 tea B. Powder.", item="baking powder"),
+                        IngredientLine(original_text="1/2 tea Salt.", item="salt"),
+                        IngredientLine(original_text="2 tea bags", item="tea bags"),
+                        IngredientLine(original_text="1 cup tea", item="tea"),
+                        IngredientLine(original_text="pinch salt", item="salt", note="pinch"),
+                        IngredientLine(original_text="a pinch of nutmeg", item="nutmeg"),
+                        IngredientLine(original_text="dash of cayenne", item="cayenne"),
+                    ]
+                )
+            ],
+        )
+
+        ings = normalize_recipe(recipe).sections[0].ingredients
+        # Hyphenated <qty>-<unit>
+        assert ings[0].original_text == "1-lb. of sugar"
+        assert "1 lb" in ings[0].normalized_text
+        assert ings[0].normalized_quantity == 1.0
+        assert ings[0].normalized_unit == "lb"
+        assert ings[1].normalized_quantity == 1.0
+        assert ings[1].normalized_unit == "lb"
+        # Range '1-2 cups' must stay unparsed
+        assert ings[2].normalized_quantity is None
+
+        # Archaic bare '<qty> tea <ingredient>' -> tsp, preserving tea-item phrases
+        for idx in (3, 4, 5, 6):
+            assert ings[idx].normalized_unit == "tsp", f"idx={idx}: {ings[idx]}"
+            assert "tsp" in ings[idx].normalized_text
+        assert ings[7].normalized_unit is None
+        assert "tsp" not in ings[7].normalized_text
+        assert ings[8].normalized_unit == "cup"
+        assert "tsp" not in ings[8].normalized_text
+
+        # Unmeasured leading pinch / dash preserved as normalized_unit without fabricating qty
+        assert ings[9].normalized_quantity is None
+        assert ings[9].normalized_unit == "pinch"
+        assert ings[10].normalized_quantity is None
+        assert ings[10].normalized_unit == "pinch"
+        assert ings[11].normalized_quantity is None
+        assert ings[11].normalized_unit == "dash"
+
 
 # ============================================================================
 # PART 2: X12 No-Key State Tests

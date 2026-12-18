@@ -254,6 +254,20 @@ def build_auto_approvals(
                 decision=HITLDecision.APPROVE,
             )
         )
+        if len(cids) >= 2:
+            for cid in cids:
+                split_regions = _valid_auto_split_regions(fingerprints.get(cid))
+                bbox_regions = [r for r in split_regions if r.bbox is not None]
+                if len(bbox_regions) >= 2:
+                    for r_idx, reg in enumerate(bbox_regions):
+                        approvals.append(
+                            CardPairApproval(
+                                proposal_id=f"{p.proposal_id}_{cid}_reg_{r_idx + 1}",
+                                card_ids=[cid],
+                                decision=HITLDecision.APPROVE,
+                                regions=[reg],
+                            )
+                        )
 
     return approvals, skipped_card_ids
 

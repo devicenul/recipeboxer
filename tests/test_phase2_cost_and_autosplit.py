@@ -401,10 +401,58 @@ async def test_auto_split_falls_back_to_visible_titles_when_bboxes_invalid(tmp_p
     assert [a.regions[0].label for a in approvals] == ["Recipe A", "Recipe B"]
     assert all(a.regions[0].bbox is None for a in approvals)
 
-    # Multi-card chains are never shattered by single-card auto-split
+    # Multi-card chains are never shattered by single-card auto-split (title-only fallback emits no extras)
     chain_approvals, _ = build_auto_approvals([prop_chain], {"titles_only.jpg": fp})
     assert len(chain_approvals) == 1
     assert chain_approvals[0].ordered_card_ids == ["titles_only.jpg", "other_back.jpg"]
+
+
+def test_multi_card_chain_preserves_chain_and_splits_explicit_bbox_spreads() -> None:
+    fp1 = VisualFingerprint(
+        card_id="spread_1.jpg",
+        image_path="/tmp/spread_1.jpg",
+        sha256_hash="sha1",
+        role=CardRole.STANDALONE,
+        contains_multiple_recipes=True,
+        recipe_count_estimate=2,
+        proposed_regions=[
+            CardRegion(region_id="r1", parent_card_id="spread_1.jpg", bbox=(0.0, 0.0, 0.5, 1.0), label="Ham Loaf"),
+            CardRegion(region_id="r2", parent_card_id="spread_1.jpg", bbox=(0.5, 0.0, 1.0, 1.0), label="Baked Prune Whip"),
+        ],
+    )
+    fp2 = VisualFingerprint(
+        card_id="spread_2.jpg",
+        image_path="/tmp/spread_2.jpg",
+        sha256_hash="sha2",
+        role=CardRole.STANDALONE,
+        contains_multiple_recipes=True,
+        recipe_count_estimate=2,
+        proposed_regions=[
+            CardRegion(region_id="r3", parent_card_id="spread_2.jpg", bbox=(0.0, 0.0, 0.5, 1.0), label="Soft Custard Sauce"),
+            CardRegion(region_id="r4", parent_card_id="spread_2.jpg", bbox=(0.5, 0.0, 1.0, 1.0), label="Chicken Salad"),
+        ],
+    )
+    prop_chain = CorrelationProposal(
+        proposal_id="p_spreads",
+        ordered_card_ids=["spread_1.jpg", "spread_2.jpg"],
+        recommended_action="PAIR",
+    )
+
+    approvals, skipped = build_auto_approvals([prop_chain], {"spread_1.jpg": fp1, "spread_2.jpg": fp2})
+    assert skipped == []
+    assert len(approvals) == 5
+    # Original 2-card chain stays first and intact
+    assert approvals[0].proposal_id == "p_spreads"
+    assert approvals[0].ordered_card_ids == ["spread_1.jpg", "spread_2.jpg"]
+    assert approvals[0].regions == []
+    # Each spread also yields per-region single-card approvals
+    region_labels = [(a.ordered_card_ids, a.regions[0].label) for a in approvals[1:]]
+    assert region_labels == [
+        (["spread_1.jpg"], "Ham Loaf"),
+        (["spread_1.jpg"], "Baked Prune Whip"),
+        (["spread_2.jpg"], "Soft Custard Sauce"),
+        (["spread_2.jpg"], "Chicken Salad"),
+    ]
 
 
 # ---------------------------------------------------------------------------

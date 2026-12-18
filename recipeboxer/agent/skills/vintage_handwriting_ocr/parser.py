@@ -51,6 +51,15 @@ ARCHAIC_UNIT_PATTERNS: List[Tuple[re.Pattern, str]] = [
 ABBREVIATION_PATTERNS: List[Tuple[re.Pattern, str]] = [
     # Pound symbol '#' after a quantity, excluding can sizes like '#2 can' or '#303 can'
     (re.compile(r"(\b\d+\s+\d+/\d+|\b\d+/\d+|\b\d+(?:\.\d+)?)\s*#(?!\d)(?=\s|$|,|;)"), r"\1 lb"),
+    # Hyphenated quantity-unit pairs like '1-lb.', '1-lb', '2-oz.', '1/2-cup' (preserves numeric ranges like '1-2 cups')
+    (
+        re.compile(
+            r"(\b\d+\s+\d+/\d+|\b\d+/\d+|\b\d+(?:\.\d+)?)\s*-\s*"
+            r"(lbs?|pounds?|ozs?|ounces?|cups?|tsps?|teaspoons?|tbsps?|tablespoons?|pts?|pints?|qts?|quarts?|pkgs?|packages?|cans?|sticks?|g|kg|ml)\.?(?=\s|$|,|;)",
+            re.IGNORECASE,
+        ),
+        r"\1 \2",
+    ),
     # Spaced/dotted tablespoon variants like 'T. B. P.', 'T.B.P.', 'T. B. S.'
     (re.compile(r"\bt\.?\s*b\.?\s*(?:s\.?p?|p)\.?(?=\s|$|,|;)", re.IGNORECASE), "tbsp"),
     # Multi-character tablespoon variants (before single-letter 'T')
@@ -64,6 +73,14 @@ ABBREVIATION_PATTERNS: List[Tuple[re.Pattern, str]] = [
     (re.compile(r"\bteas\.(?=\s|$|,|;)", re.IGNORECASE), "tsp"),
     (re.compile(r"(\b\d+\s+\d+/\d+|\b\d+/\d+|\b\d+(?:\.\d+)?)\s*teas(?=\s+[a-zA-Z])", re.IGNORECASE), r"\1 tsp"),
     (re.compile(r"(\b\d+\s+\d+/\d+|\b\d+/\d+|\b\d+(?:\.\d+)?)\s*tea\.(?=\s|$|,|;)", re.IGNORECASE), r"\1 tsp"),
+    (
+        re.compile(
+            r"(\b\d+\s+\d+/\d+|\b\d+/\d+|\b\d+(?:\.\d+)?)\s+tea"
+            r"(?=\s+(?!bags?\b|balls?\b|leaves?\b|leaf\b|towels?\b|cloths?\b|cakes?\b|biscuits?\b|breads?\b|strainers?\b|pots?\b|kettles?\b|cups?\b|spoons?\b)[a-zA-Z])",
+            re.IGNORECASE,
+        ),
+        r"\1 tsp",
+    ),
     (re.compile(r"(\b\d+\s+\d+/\d+|\b\d+/\d+|\b\d+(?:\.\d+)?)\s*ts\.?(?=\s|$|,|;)", re.IGNORECASE), r"\1 tsp"),
     # Single-letter case-sensitive culinary shorthand
     (re.compile(r"(\b\d+\s+\d+/\d+|\b\d+/\d+|\b\d+(?:\.\d+)?)\s*T\.?(?=\s|$|,|;)"), r"\1 tbsp"),

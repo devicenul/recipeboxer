@@ -951,17 +951,35 @@ function renderSelectedOutputItem(item) {
   const predFaces = (pred && pred.image_ids) || [];
   const goldFaces = (gold && gold.faces) || [];
   const uniqueFaces = Array.from(new Set([...predFaces, ...goldFaces]));
+  if (item.face_mismatch) {
+    imgsRow.appendChild(
+      el("div", {
+        className: "face-summary-banner",
+        style: "grid-column: 1 / -1; margin-bottom: 0.25rem; font-size: 0.85rem;",
+      }, [
+        el("strong", { textContent: "Pred faces: " }),
+        el("span", { textContent: predFaces.length ? predFaces.join(", ") : "(none)" }),
+        el("span", { textContent: "  |  " }),
+        el("strong", { textContent: "GT faces: " }),
+        el("span", { textContent: goldFaces.length ? goldFaces.join(", ") : "(none)" }),
+      ])
+    );
+  }
   uniqueFaces.forEach((faceId) => {
     const inPred = predFaces.includes(faceId);
     const inGold = goldFaces.includes(faceId);
-    const roleTag = inPred && inGold ? "Pred + GT" : inPred ? "Pred only" : "GT only";
+    const roleTag = inPred && inGold ? "Pred + GT" : inPred ? "Pred ONLY" : "GT ONLY (missed)";
+    const roleCls = inPred && inGold ? "pill pill-ok" : inPred ? "pill pill-warn" : "pill pill-err";
     const src = `/api/spotcheck/image/${encodeURIComponent(tier)}/${encodeURIComponent(deckId)}/${encodeURIComponent(faceId)}`;
     const scanBtn = el("button", { type: "button", className: "card-scan-btn" }, [
       el("img", { src, alt: faceId, className: "card-scan-img" }),
     ]);
     scanBtn.addEventListener("click", () => openLightbox(src, `${faceId} (${roleTag})`));
     imgsRow.appendChild(el("div", { className: "face-card" }, [
-      el("div", { className: "face-label", textContent: `${faceId} (${roleTag})` }),
+      el("div", { className: "face-label", style: "display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap;" }, [
+        el("span", { textContent: faceId }),
+        el("span", { className: roleCls, textContent: roleTag }),
+      ]),
       scanBtn,
     ]));
   });

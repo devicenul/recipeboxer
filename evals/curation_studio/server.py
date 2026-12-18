@@ -836,7 +836,7 @@ def create_app(
                     "metrics": {
                         "title_cer": row.get("title_cer"),
                         "ingredient_f1": ing_f1,
-                        "qty_unit_match": row.get("qty_unit_match"),
+                        "qty_unit_match": row.get("qty_unit_exact"),
                         "direction_f1": row.get("direction_f1"),
                         "hallucination_rate": row.get("hallucination_rate"),
                         "omission_rate": row.get("omission_rate"),
