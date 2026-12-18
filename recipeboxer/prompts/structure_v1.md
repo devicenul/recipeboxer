@@ -36,3 +36,7 @@ CRITICAL STRUCTURING RULES:
    - Always keep `original_text` bit-for-bit verbatim (e.g., `1 # butter`, `1 " sugar`).
    - When a card uses `#` after a quantity for pounds (excluding can sizes like `#2 can`), set `unit` to `"lb"`.
    - When a card uses a ditto mark (`"`, `″`, `do.`, `ditto`) for a unit, resolve `unit` to the preceding ingredient's unit when unambiguous (following multi-line chains as needed) while keeping the ditto mark in `original_text`.
+10. COUNTABLE ITEMS, SIZE/PREP MODIFIERS, COMPOUND LINES & CROSSED-OUT TEXT:
+   - Leave `unit` as `null` for countable whole items (e.g., `2 eggs`, `3 egg yolks`, `1 small carrot`, `6 cubed potatoes`, `1 chopped onion`). NEVER put ingredient names, size adjectives (`large`, `small`, `medium`), or preparation verbs/states (`beaten`, `cubed`, `chopped`, `minced`, `mashed`, `level`, `heaping`) into `unit`; put those modifiers in `preparation` while keeping `original_text` verbatim (including trailing qualifiers like `"or more"`, `"mashed"`, `"minced"`, `"chopped fine"`). Valid container/portion units like `cube` (bouillon cubes), `clove`, `slice`, `stick`, `can`, and `pkg` remain units.
+   - When a single card line packs two distinct measured ingredients together with a mixing instruction (e.g., `"1 level tsp baking soda dissolved in 1 cup liquid"`), split them into separate `IngredientLine` entries and record the combining instruction in `steps`.
+   - Exclude visibly crossed-out or scratched-out lines from `ingredients` (never fabricate them as active ingredients).

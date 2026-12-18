@@ -404,6 +404,53 @@ class TestWPXCDomainNormalizers:
         assert ing.normalized_text == "milk (from directions; no amount specified)"
         assert ing.display_text == "milk (from directions; no amount specified)"
 
+    def test_non_unit_sanitization_compound_modifiers_and_bouillon_cubes(self):
+        """Verifies eggs/prep/size words stay unitless, compound units strip modifiers, and cubes stays valid."""
+        assert parse_unambiguous_unit("eggs") is None
+        assert parse_unambiguous_unit("Egg") is None
+        assert parse_unambiguous_unit("large") is None
+        assert parse_unambiguous_unit("beaten") is None
+        assert parse_unambiguous_unit("chop") is None
+        assert parse_unambiguous_unit("cubed") is None
+        assert parse_unambiguous_unit("cubes") == "cube"
+        assert parse_unambiguous_unit("level tsp") == "tsp"
+        assert parse_unambiguous_unit("heaping T.") == "tbsp"
+        assert parse_unambiguous_unit("large teaspoon") == "tsp"
+        assert parse_unambiguous_unit("large coffee cup") == "cup"
+        assert parse_unambiguous_unit("T. B. P.") == "tbsp"
+
+        recipe = Recipe(
+            title="Synthetic Savory Bouillon Stew",
+            sections=[
+                RecipeSection(
+                    ingredients=[
+                        IngredientLine(original_text="2 eggs, well beaten", quantity="2", unit="eggs", item="eggs", preparation="well beaten"),
+                        IngredientLine(original_text="3 large eggs", quantity="3", unit="large", item="eggs"),
+                        IngredientLine(original_text="1 small carrot", quantity="1", unit="small", item="carrot"),
+                        IngredientLine(original_text="6 cubed potatoes", quantity="6", unit="cubed", item="potatoes"),
+                        IngredientLine(original_text="2 cubes bouillon", quantity="2", unit="cubes", item="bouillon"),
+                        IngredientLine(original_text="1 level tsp baking soda", item="baking soda"),
+                        IngredientLine(original_text="1 large coffee cup sugar", item="sugar"),
+                        IngredientLine(original_text="2 T. B. P. melted butter", item="melted butter"),
+                        IngredientLine(original_text="3 tart persimmons", quantity="3", unit="persimmon", item="tart persimmons"),
+                    ]
+                )
+            ],
+        )
+
+        ings = normalize_recipe(recipe).sections[0].ingredients
+        assert ings[0].normalized_unit is None
+        assert ings[1].normalized_unit is None
+        assert ings[2].normalized_unit is None
+        assert ings[3].normalized_unit is None
+        assert ings[4].normalized_unit == "cube"
+        assert ings[5].normalized_unit == "tsp"
+        assert ings[6].normalized_unit == "cup"
+        assert ings[7].normalized_unit == "tbsp"
+        assert ings[7].normalized_text == "2 tbsp melted butter"
+        # Unrecognized item echo ('persimmon' in 'tart persimmons') stripped
+        assert ings[8].normalized_unit is None
+
 
 # ============================================================================
 # PART 2: X12 No-Key State Tests

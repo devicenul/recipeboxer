@@ -148,9 +148,42 @@ CANONICAL_UNITS: Dict[str, str] = {
     "gills": "gill",
     "teacup": "teacup",
     "teacups": "teacup",
+    "coffee cup": "cup",
+    "coffee cups": "cup",
+    "cube": "cube",
+    "cubes": "cube",
+    "tbp": "tbsp",
+    "tbp.": "tbsp",
+    "t.b.p": "tbsp",
+    "t.b.p.": "tbsp",
+    "t. b. p": "tbsp",
+    "t. b. p.": "tbsp",
+    "t.b.s": "tbsp",
+    "t.b.s.": "tbsp",
+    "t. b. s": "tbsp",
+    "t. b. s.": "tbsp",
     "peck": "peck",
     "pecks": "peck",
 }
+
+UNIT_PREFIX_MODIFIERS = frozenset({
+    "level", "leveled", "levelled", "heaping", "heaped", "rounded",
+    "scant", "generous", "packed", "large", "small", "medium", "full", "slight",
+})
+
+# Size adjectives, prep verbs, and countable whole-item nouns that must NEVER be treated as units.
+# Note: 'cube'/'cubes' remain valid culinary units (e.g. bouillon cubes); 'cubed' is a prep word.
+NON_UNIT_WORDS = frozenset({
+    "large", "small", "medium", "med", "xl", "extra large", "whole", "fresh",
+    "beaten", "well beaten", "chop", "chopped", "cubed", "diced", "minced",
+    "mashed", "sifted", "melted", "grated", "shredded", "sliced", "softened",
+    "warm", "cold", "hot", "boiling",
+    "level", "leveled", "levelled", "heaping", "heaped", "rounded", "scant", "packed", "generous",
+    "egg", "eggs", "yolk", "yolks", "white", "whites",
+    "onion", "onions", "potato", "potatoes", "carrot", "carrots",
+    "apple", "apples", "orange", "oranges", "lemon", "lemons",
+    "banana", "bananas", "tomato", "tomatoes",
+})
 
 DITTO_UNIT_TOKENS = {'"', "''", "″", "“", "”", "ditto", "do", "do."}
 
@@ -160,10 +193,10 @@ _DITTO_LEADING_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Matches "<qty><optional space><unit>" at start of ingredient text.
+# Matches "<qty><optional space><optional modifier + unit>" at start of ingredient text.
 _LEADING_QTY_UNIT_RE = re.compile(
     r"^(\d+\s+\d+/\d+|\d+/\d+|\d+(?:\.\d+)?)\b"
-    r"(?:\s*(#(?!\d))|\s+(tea\s+sp?\.?|table\s+sp?\.?|[a-zA-Z.]+))?"
+    r"(?:\s*(#(?!\d))|\s+(?:(?:level|leveled|levelled|heaping|heaped|rounded|scant|generous|packed|large|small|medium|full|slight)\s+)?(tea\s+sp?\.?|table\s+sp?\.?|coffee\s+cups?|t\.?\s*b\.?\s*(?:s\.?p?|p)\.?|[a-zA-Z.]+))?"
     r"(?=\s|$|,|;)",
     re.IGNORECASE,
 )
@@ -281,7 +314,17 @@ def _lookup_known_unit(raw_unit: Optional[str]) -> Optional[str]:
 
     clean = re.sub(r"\s+", " ", raw_str.lower())
     clean_stripped = clean.rstrip(".,;")
-    return CANONICAL_UNITS.get(clean) or CANONICAL_UNITS.get(clean_stripped)
+    direct = CANONICAL_UNITS.get(clean) or CANONICAL_UNITS.get(clean_stripped)
+    if direct is not None:
+        return direct
+    if clean_stripped in NON_UNIT_WORDS:
+        return None
+
+    # Strip leading modifier words (e.g., 'level tsp' -> 'tsp', 'large coffee cup' -> 'cup')
+    words = re.sub(r"\s+", " ", raw_str).split()
+    if len(words) >= 2 and words[0].lower().rstrip(".,;") in UNIT_PREFIX_MODIFIERS:
+        return _lookup_known_unit(" ".join(words[1:]))
+    return None
 
 
 def parse_unambiguous_unit(raw_unit: Optional[str]) -> Optional[str]:
@@ -297,8 +340,30 @@ def parse_unambiguous_unit(raw_unit: Optional[str]) -> Optional[str]:
     if known is not None:
         return known
 
-    clean = re.sub(r"\s+", " ", raw_str.lower())
-    return clean.rstrip(".,;")
+    clean = re.sub(r"\s+", " ", raw_str.lower()).rstrip(".,;")
+    if clean in NON_UNIT_WORDS:
+        return None
+    return clean
+
+
+def _is_item_echo_unit(unit_norm: str, item_text: Optional[str]) -> bool:
+    """True when an unrecognized unit token merely echoes the ingredient item name (e.g. unit='egg', item='egg yolks')."""
+    if not unit_norm or not item_text:
+        return False
+    if unit_norm in CANONICAL_UNITS.values():
+        return False
+
+    def _stem(w: str) -> str:
+        w = w.lower().strip(".,;")
+        if w.endswith("es") and len(w) > 3:
+            return w[:-2]
+        if w.endswith("s") and len(w) > 2:
+            return w[:-1]
+        return w
+
+    u_stem = _stem(unit_norm)
+    item_words = [_stem(tok) for tok in re.findall(r"[a-zA-Z]+", item_text)]
+    return bool(u_stem and u_stem in item_words)
 
 
 def _extract_leading_quantity_and_unit(text: str) -> Tuple[Optional[float], Optional[str]]:
@@ -345,6 +410,8 @@ def normalize_ingredient_line(line: IngredientLine, prev_unit: Optional[str] = N
     norm_unit: Optional[str] = None
     if line.unit:
         norm_unit = parse_unambiguous_unit(line.unit)
+        if norm_unit and _is_item_echo_unit(norm_unit, line.item):
+            norm_unit = None
 
     # If quantity or unit was missing from structured fields, attempt extraction from normalized text
     extracted_qty, extracted_unit = _extract_leading_quantity_and_unit(norm_text)

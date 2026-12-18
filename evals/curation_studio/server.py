@@ -709,7 +709,7 @@ def create_app(
     def compare_output_run(
         run: str = Query(...),
         deck_id: Optional[str] = Query(default=None),
-        filter_mode: Literal["all", "matched", "low_score", "unmatched", "omitted"] = Query(default="all"),
+        filter_mode: Literal["all", "matched", "low_score", "unmatched", "omitted", "excluded"] = Query(default="all"),
     ) -> Dict[str, Any]:
         run_seg = _validate_safe_segment(run, "run")
         reports_dir = (root / "evals" / "reports").resolve()
@@ -772,14 +772,41 @@ def create_app(
         rev_doc = _load_output_reviews(run_seg, t_norm, sel_deck_id)
         reviews_map: Dict[str, Any] = rev_doc.get("reviews", {})
 
+        def _norm_face(fid: Any) -> str:
+            return str(fid or "").strip().replace("\\", "/").rsplit("/", 1)[-1]
+
         items: List[Dict[str, Any]] = []
         if has_gt and gold_text:
+            scored_all = [
+                r for r in gold_all
+                if str(r.get("score_policy") or "score").lower() != "exclude" and not r.get("excluded_reason")
+            ]
+            excluded_all = [
+                r for r in gold_all
+                if str(r.get("score_policy") or "score").lower() == "exclude" or bool(r.get("excluded_reason"))
+            ]
+            scored_faces = {_norm_face(f) for r in scored_all for f in (r.get("faces") or []) if str(f or "").strip()}
+            excluded_faces_only = {
+                _norm_face(f) for r in excluded_all for f in (r.get("faces") or []) if str(f or "").strip()
+            } - scored_faces
+
+            active_raw_list: List[Dict[str, Any]] = []
+            active_match_list: List[Dict[str, Any]] = []
+            excluded_pred_pairs: List[Tuple[int, Dict[str, Any]]] = []
+            for orig_idx, (pr_raw, pr_match) in enumerate(zip(pred_raw_list, pred_for_match)):
+                p_faces = {_norm_face(f) for f in (pr_raw.get("image_ids") or pr_raw.get("faces") or []) if str(f or "").strip()}
+                if p_faces and p_faces.issubset(excluded_faces_only):
+                    excluded_pred_pairs.append((orig_idx, pr_raw))
+                else:
+                    active_raw_list.append(pr_raw)
+                    active_match_list.append(pr_match)
+
             matched_pairs, unmatched_preds, unmatched_golds = match_recipes_by_content(
-                pred_for_match, gold_text, min_overlap=0.10
+                active_match_list, gold_text, min_overlap=0.10
             )
             for p_idx, g_idx, sim in matched_pairs:
-                pr_raw = pred_raw_list[p_idx]
-                pr_match = pred_for_match[p_idx]
+                pr_raw = active_raw_list[p_idx]
+                pr_match = active_match_list[p_idx]
                 g_rec = gold_text[g_idx]
                 g_struct = g_rec.get("structured")
                 g_status = g_rec.get("structured_status", "pending_draft")
@@ -798,9 +825,12 @@ def create_app(
                 pred_id = pr_raw.get("pred_id") or f"p{p_idx}"
                 gold_id = g_rec.get("recipe_id") or f"g{g_idx}"
                 item_key = f"matched:{gold_id}:{pred_id}"
+                pf_set = {_norm_face(f) for f in (pr_raw.get("image_ids") or []) if str(f or "").strip()}
+                gf_set = {_norm_face(f) for f in (g_rec.get("faces") or []) if str(f or "").strip()}
                 items.append({
                     "item_key": item_key,
                     "match_status": "matched",
+                    "face_mismatch": bool(pf_set and gf_set and pf_set != gf_set),
                     "content_similarity": round(float(sim), 4),
                     "ece_correct": ece_ok,
                     "metrics": {
@@ -824,12 +854,13 @@ def create_app(
                 })
 
             for p_idx in unmatched_preds:
-                pr_raw = pred_raw_list[p_idx]
+                pr_raw = active_raw_list[p_idx]
                 pred_id = pr_raw.get("pred_id") or f"p{p_idx}"
                 item_key = f"pred:{p_idx}:{pred_id}"
                 items.append({
                     "item_key": item_key,
                     "match_status": "unmatched_pred",
+                    "face_mismatch": False,
                     "content_similarity": 0.0,
                     "ece_correct": False,
                     "metrics": {},
@@ -845,6 +876,7 @@ def create_app(
                 items.append({
                     "item_key": item_key,
                     "match_status": "omitted_gold",
+                    "face_mismatch": False,
                     "content_similarity": 0.0,
                     "ece_correct": False,
                     "metrics": {},
@@ -858,6 +890,37 @@ def create_app(
                     },
                     "review": reviews_map.get(item_key),
                 })
+
+            for orig_idx, pr_raw in excluded_pred_pairs:
+                pred_id = pr_raw.get("pred_id") or f"p{orig_idx}"
+                pf_set = {_norm_face(f) for f in (pr_raw.get("image_ids") or []) if str(f or "").strip()}
+                matched_excl = next(
+                    (
+                        r for r in excluded_all
+                        if pf_set & {_norm_face(f) for f in (r.get("faces") or [])}
+                    ),
+                    None,
+                )
+                gold_id = (matched_excl or {}).get("recipe_id") or "excluded"
+                item_key = f"excluded:{gold_id}:{pred_id}"
+                items.append({
+                    "item_key": item_key,
+                    "match_status": "excluded_gold",
+                    "face_mismatch": False,
+                    "content_similarity": None,
+                    "ece_correct": None,
+                    "metrics": {},
+                    "pred": pr_raw,
+                    "gold": {
+                        "recipe_id": gold_id,
+                        "faces": (matched_excl or {}).get("faces", []),
+                        "verbatim": (matched_excl or {}).get("verbatim", []),
+                        "structured": (matched_excl or {}).get("structured") or {},
+                        "structured_status": (matched_excl or {}).get("structured_status", "excluded"),
+                        "excluded_reason": (matched_excl or {}).get("excluded_reason"),
+                    } if matched_excl else None,
+                    "review": reviews_map.get(item_key),
+                })
         else:
             for p_idx, pr_raw in enumerate(pred_raw_list):
                 pred_id = pr_raw.get("pred_id") or f"p{p_idx}"
@@ -865,6 +928,7 @@ def create_app(
                 items.append({
                     "item_key": item_key,
                     "match_status": "pred_only",
+                    "face_mismatch": False,
                     "content_similarity": None,
                     "ece_correct": None,
                     "metrics": {},
@@ -884,6 +948,7 @@ def create_app(
             ),
             "unmatched": sum(1 for i in items if i["match_status"] == "unmatched_pred"),
             "omitted": sum(1 for i in items if i["match_status"] == "omitted_gold"),
+            "excluded": sum(1 for i in items if i["match_status"] == "excluded_gold"),
             "reviewed": len(reviews_map),
         }
 
@@ -900,6 +965,8 @@ def create_app(
             filtered = [i for i in items if i["match_status"] == "unmatched_pred"]
         elif filter_mode == "omitted":
             filtered = [i for i in items if i["match_status"] == "omitted_gold"]
+        elif filter_mode == "excluded":
+            filtered = [i for i in items if i["match_status"] == "excluded_gold"]
         else:
             filtered = items
 

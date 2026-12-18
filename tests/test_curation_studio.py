@@ -560,3 +560,54 @@ def test_final_output_review_compare_filters_and_feedback_persistence(tmp_path: 
     md_out = client.get("/api/outputs/export?run=test_phase3_run&tier=T3&deck_id=d01").text
     assert "ditto_issue" in md_out
     assert "Verify honey cake unit expansion" in md_out
+
+
+def test_final_output_review_isolates_excluded_gold_predictions(tmp_path: Path, patched_vault: None) -> None:
+    repo = tmp_path / "repo"
+    _seed_fake_t3_repo(repo)
+    fb = tmp_path / "external_fb"
+
+    # Mark r002 as excluded due to memorization_probe and add a prediction on its card + unrelated card
+    v_path = repo / "evals" / "vault" / "t3.gt.enc"
+    gt_doc = json.loads(v_path.read_text(encoding="utf-8"))
+    gt_doc["decks"][0]["recipes"][1]["excluded_reason"] = "memorization_probe_match (overlap: 0.75)"
+    v_path.write_bytes(json.dumps(gt_doc).encode("utf-8"))
+
+    run_dir = repo / "evals" / "reports" / "test_excl_run"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    outputs_payload = {
+        "schema": "rb-eval/1",
+        "run_id": "run_excl_01",
+        "tier": "T3",
+        "status": "ok",
+        "decks": [
+            {
+                "deck_id": "d01",
+                "status": "ok",
+                "recipes": [
+                    {
+                        "pred_id": "p_excl",
+                        "image_ids": ["ccc333.jpg"],
+                        "confidence": 0.90,
+                        "recipe": {
+                            "title": "Honey Cake",
+                            "sections": [{"name": None, "ingredients": [{"original_text": "1 cup honey"}], "steps": [{"original_text": "Bake."}]}],
+                        },
+                    }
+                ],
+            }
+        ],
+    }
+    (run_dir / "outputs.json").write_text(json.dumps(outputs_payload), encoding="utf-8")
+
+    client = TestClient(create_app(repo_root=repo, feedback_dir=fb))
+    cmp_all = client.get("/api/outputs/compare?run=test_excl_run&deck_id=d01&filter_mode=all").json()
+    # p_excl must NOT cross-match r001 (on aaa111/bbb222); r001 is omitted and p_excl is excluded_gold
+    assert cmp_all["counts"]["excluded"] == 1
+    assert cmp_all["counts"]["matched"] == 0
+    assert cmp_all["counts"]["omitted"] == 1
+
+    cmp_excl = client.get("/api/outputs/compare?run=test_excl_run&deck_id=d01&filter_mode=excluded").json()
+    assert len(cmp_excl["items"]) == 1
+    assert cmp_excl["items"][0]["match_status"] == "excluded_gold"
+    assert cmp_excl["items"][0]["gold"]["recipe_id"] == "r002"

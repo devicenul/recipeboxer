@@ -727,7 +727,7 @@ function renderOutputs() {
   const countsEl = document.getElementById("out-counts-text");
   if (c) {
     countsEl.textContent =
-      `Matched: ${c.matched} (Low F1: ${c.low_score}) | Unmatched: ${c.unmatched} | Omitted: ${c.omitted} | Noted: ${c.reviewed}`;
+      `Matched: ${c.matched} (Low F1: ${c.low_score}) | Unmatched: ${c.unmatched} | Omitted: ${c.omitted} | Excluded: ${c.excluded || 0} | Noted: ${c.reviewed}`;
   }
 
   const listEl = document.getElementById("out-list");
@@ -745,8 +745,20 @@ function renderOutputs() {
 
   items.forEach((item, idx) => {
     const st = item.match_status;
-    let statusLabel = st === "matched" ? "Match" : st === "unmatched_pred" ? "Unmatched" : st === "omitted_gold" ? "Omitted" : "Pred";
-    let pillCls = st === "matched" ? (item.ece_correct ? "pill pill-ok" : "pill pill-warn") : "pill pill-err";
+    let statusLabel = st === "matched"
+      ? "Match"
+      : st === "unmatched_pred"
+      ? "Unmatched"
+      : st === "omitted_gold"
+      ? "Omitted"
+      : st === "excluded_gold"
+      ? "Excluded"
+      : "Pred";
+    let pillCls = st === "matched"
+      ? (item.ece_correct ? "pill pill-ok" : "pill pill-warn")
+      : st === "excluded_gold"
+      ? "pill pill-muted"
+      : "pill pill-err";
     const predTitle = item.pred && item.pred.recipe && item.pred.recipe.title;
     const goldTitle = item.gold && item.gold.structured && item.gold.structured.title;
     const title = predTitle || goldTitle || "(untitled)";
@@ -820,6 +832,9 @@ function renderSelectedOutputItem(item) {
       className: item.ece_correct ? "pill pill-ok" : "pill pill-err",
       textContent: item.ece_correct ? "ECE Bar: PASS" : "ECE Bar: FAIL",
     }));
+    if (item.face_mismatch) {
+      badges.appendChild(el("span", { className: "pill pill-warn", textContent: "Face Mismatch" }));
+    }
   }
 
   const warnRow = document.getElementById("out-warnings");
@@ -890,6 +905,7 @@ function renderSelectedOutputItem(item) {
         el("td", { textContent: qPair }),
         el("td", { textContent: uPair }),
         el("td", {}, [el("strong", { textContent: ing.item || "" })]),
+        el("td", { textContent: ing.preparation || "" }),
         el("td", { textContent: ing.note || "" }),
       ]));
     });

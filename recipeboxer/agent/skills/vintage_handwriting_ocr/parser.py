@@ -51,6 +51,8 @@ ARCHAIC_UNIT_PATTERNS: List[Tuple[re.Pattern, str]] = [
 ABBREVIATION_PATTERNS: List[Tuple[re.Pattern, str]] = [
     # Pound symbol '#' after a quantity, excluding can sizes like '#2 can' or '#303 can'
     (re.compile(r"(\b\d+\s+\d+/\d+|\b\d+/\d+|\b\d+(?:\.\d+)?)\s*#(?!\d)(?=\s|$|,|;)"), r"\1 lb"),
+    # Spaced/dotted tablespoon variants like 'T. B. P.', 'T.B.P.', 'T. B. S.'
+    (re.compile(r"\bt\.?\s*b\.?\s*(?:s\.?p?|p)\.?(?=\s|$|,|;)", re.IGNORECASE), "tbsp"),
     # Multi-character tablespoon variants (before single-letter 'T')
     (re.compile(r"\btable\s*sp(?:oon)?s?\.?(?=\s|$|,|;)", re.IGNORECASE), "tbsp"),
     (re.compile(r"\btable\s+s\.?(?=\s|$|,|;)", re.IGNORECASE), "tbsp"),
