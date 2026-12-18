@@ -3,13 +3,16 @@ import { CheckCircle2, AlertCircle, AlertTriangle, Loader2, ArrowRight, RefreshC
 import {
   CorrelationProposal,
   HitlApproval,
+  CardSequenceApproval,
   CorrelationCandidate,
   HitlItem,
   CardMembershipInfo,
+  CardRegion,
 } from '../../types/hitl';
 import { RapidQueueCard } from './RapidQueueCard';
 import { CandidateDrawer } from './CandidateDrawer';
 import { MultiCardInspectionModal } from './MultiCardInspectionModal';
+import { MultiRecipeSplitModal } from './MultiRecipeSplitModal';
 import { Button } from '../common/Button';
 import { useKeyboard } from '../../hooks/useKeyboard';
 import { api } from '../../utils/api';
@@ -53,6 +56,7 @@ export const HitlWorkspace: React.FC<HitlWorkspaceProps> = ({
 
   const [isDrawerOpen, setIsDrawerOpen] = useState<boolean>(false);
   const [isInspectionModalOpen, setIsInspectionModalOpen] = useState<boolean>(false);
+  const [isSplitModalOpen, setIsSplitModalOpen] = useState<boolean>(false);
   const [candidates, setCandidates] = useState<CorrelationCandidate[]>([]);
   const [loadingCandidates, setLoadingCandidates] = useState<boolean>(false);
 
@@ -175,9 +179,24 @@ export const HitlWorkspace: React.FC<HitlWorkspaceProps> = ({
   const deduplicateApprovals = useCallback(
     (prevApprovals: HitlApproval[], targetApproval: HitlApproval): HitlApproval[] => {
       const claimed = new Set(targetApproval.ordered_card_ids);
+      const targetRegionIds = new Set(
+        (targetApproval.regions || []).map((r) => r.region_id)
+      );
+
       const cleaned = prevApprovals
         .filter((a) => a.proposal_id !== targetApproval.proposal_id)
-        .map((a) => stripCardsFromApproval(a, claimed))
+        .map((a) => {
+          const existingRegionIds = (a.regions || []).map((r) => r.region_id);
+          if (targetRegionIds.size > 0 && existingRegionIds.length > 0) {
+            const hasSameRegion = existingRegionIds.some((rid) =>
+              targetRegionIds.has(rid)
+            );
+            if (!hasSameRegion) {
+              return a;
+            }
+          }
+          return stripCardsFromApproval(a, claimed);
+        })
         .filter((a): a is HitlApproval => a !== null);
 
       return [...cleaned, targetApproval];
@@ -223,7 +242,7 @@ export const HitlWorkspace: React.FC<HitlWorkspaceProps> = ({
     if (!currentProposal) return;
     const group = multiCardGroups[currentProposal.proposal_id] || currentProposal.ordered_card_ids || [];
 
-    const approval: HitlApproval = {
+    const approval: CardSequenceApproval = {
       proposal_id: currentProposal.proposal_id,
       ordered_card_ids: group,
       front_card_id: group[0],
@@ -231,6 +250,9 @@ export const HitlWorkspace: React.FC<HitlWorkspaceProps> = ({
       card_ids: group,
       is_standalone: group.length === 1 || currentProposal.is_standalone,
       is_rejected: false,
+      ...(currentProposal.regions && currentProposal.regions.length > 0
+        ? { regions: currentProposal.regions }
+        : {}),
     };
 
     setApprovals((prev) => deduplicateApprovals(prev, approval));
@@ -241,7 +263,7 @@ export const HitlWorkspace: React.FC<HitlWorkspaceProps> = ({
     if (!currentProposal) return;
     const group = multiCardGroups[currentProposal.proposal_id] || currentProposal.ordered_card_ids || [];
     const standaloneId = group[0] || (currentProposal.ordered_card_ids && currentProposal.ordered_card_ids[0]) || '';
-    const approval: HitlApproval = {
+    const approval: CardSequenceApproval = {
       proposal_id: currentProposal.proposal_id,
       ordered_card_ids: [standaloneId],
       front_card_id: standaloneId,
@@ -249,6 +271,9 @@ export const HitlWorkspace: React.FC<HitlWorkspaceProps> = ({
       card_ids: [standaloneId],
       is_standalone: true,
       is_rejected: false,
+      ...(currentProposal.regions && currentProposal.regions.length > 0
+        ? { regions: currentProposal.regions }
+        : {}),
     };
 
     setApprovals((prev) => deduplicateApprovals(prev, approval));
@@ -281,9 +306,91 @@ export const HitlWorkspace: React.FC<HitlWorkspaceProps> = ({
   const handleReject = useCallback(() => {
     if (!currentProposal) return;
     const group = multiCardGroups[currentProposal.proposal_id] || currentProposal.ordered_card_ids || [];
-    setRejectedCardIds((prev) => Array.from(new Set([...prev, ...group])));
+    const isRegionSplit = Boolean(currentProposal.regions && currentProposal.regions.length > 0);
+    const cardsToReject = isRegionSplit
+      ? group.filter((cid) => {
+          const usedByOtherProposal = proposals.some(
+            (p, idx) =>
+              idx !== currentIndex &&
+              (multiCardGroups[p.proposal_id] || p.ordered_card_ids || []).includes(cid)
+          );
+          const usedByApproval = approvals.some(
+            (a) => !a.is_rejected && (a.ordered_card_ids || a.card_ids || []).includes(cid)
+          );
+          return !usedByOtherProposal && !usedByApproval;
+        })
+      : group;
+    if (cardsToReject.length > 0) {
+      setRejectedCardIds((prev) => Array.from(new Set([...prev, ...cardsToReject])));
+    }
     advanceQueue();
-  }, [currentProposal, multiCardGroups, advanceQueue]);
+  }, [currentProposal, currentIndex, proposals, multiCardGroups, approvals, advanceQueue]);
+
+  const handleCreateSplitProposals = useCallback(
+    (regions: CardRegion[]) => {
+      if (!currentProposal || regions.length < 2) return;
+      const frontCardId =
+        currentGroup[0] ||
+        currentProposal.ordered_card_ids?.[0] ||
+        currentProposal.front_card_id ||
+        '';
+      if (!frontCardId) return;
+
+      const existingIds = new Set(proposals.map((p) => p.proposal_id));
+      existingIds.delete(currentProposal.proposal_id);
+
+      const splitProposals: CorrelationProposal[] = regions.map((region, idx) => {
+        let candidateId = `${currentProposal.proposal_id}__split_${idx + 1}`;
+        let counter = idx + 1;
+        while (existingIds.has(candidateId)) {
+          counter += 1;
+          candidateId = `${currentProposal.proposal_id}__split_${counter}`;
+        }
+        existingIds.add(candidateId);
+
+        return {
+          ...currentProposal,
+          proposal_id: candidateId,
+          ordered_card_ids: [frontCardId],
+          front_card_id: frontCardId,
+          back_card_id: null,
+          card_ids: [frontCardId],
+          is_standalone: true,
+          recommended_action: 'STANDALONE',
+          contains_multiple_recipes: false,
+          recipe_count_estimate: 1,
+          visible_titles: region.label ? [region.label] : [],
+          regions: [
+            {
+              ...region,
+              parent_card_id: region.parent_card_id || frontCardId,
+            },
+          ],
+          continuity_explanation: region.label
+            ? `Split region "${region.label}" from ${frontCardId}`
+            : `Split region ${idx + 1} from ${frontCardId}`,
+        };
+      });
+
+      setProposals((prev) => [
+        ...prev.slice(0, currentIndex),
+        ...splitProposals,
+        ...prev.slice(currentIndex + 1),
+      ]);
+
+      setMultiCardGroups((prev) => {
+        const next = { ...prev };
+        delete next[currentProposal.proposal_id];
+        splitProposals.forEach((sp) => {
+          next[sp.proposal_id] = sp.ordered_card_ids;
+        });
+        return next;
+      });
+
+      setIsSplitModalOpen(false);
+    },
+    [currentProposal, currentGroup, currentIndex, proposals]
+  );
 
   const handleBulkRejectLikelyNonRecipe = useCallback(() => {
     const toReject = proposals
@@ -474,7 +581,7 @@ export const HitlWorkspace: React.FC<HitlWorkspaceProps> = ({
 
   // Keyboard shortcut integration
   useKeyboard({
-    enabled: !!currentProposal && !isDrawerOpen && !isInspectionModalOpen && !isSubmitting,
+    enabled: !!currentProposal && !isDrawerOpen && !isInspectionModalOpen && !isSplitModalOpen && !isSubmitting,
     onApprove: handleApprove,
     onStandalone: handleStandalone,
     onReverse: handleReverse,
@@ -483,6 +590,7 @@ export const HitlWorkspace: React.FC<HitlWorkspaceProps> = ({
     onEscape: () => {
       setIsDrawerOpen(false);
       setIsInspectionModalOpen(false);
+      setIsSplitModalOpen(false);
     },
   });
 
@@ -617,6 +725,7 @@ export const HitlWorkspace: React.FC<HitlWorkspaceProps> = ({
           onReorderGroup={handleReorderGroup}
           onDetachCard={handleDetachCard}
           onOpenInspectionModal={() => setIsInspectionModalOpen(true)}
+          onSplitMultiRecipePage={() => setIsSplitModalOpen(true)}
         />
       ) : (
         /* Queue Finished Summary */
@@ -719,7 +828,7 @@ export const HitlWorkspace: React.FC<HitlWorkspaceProps> = ({
           onDetach={handleDetachCard}
           onApprove={(orderedIds) => {
             handleReorderGroup(orderedIds);
-            const approval: HitlApproval = {
+            const approval: CardSequenceApproval = {
               proposal_id: currentProposal.proposal_id,
               ordered_card_ids: orderedIds,
               front_card_id: orderedIds[0],
@@ -727,11 +836,35 @@ export const HitlWorkspace: React.FC<HitlWorkspaceProps> = ({
               card_ids: orderedIds,
               is_standalone: orderedIds.length === 1 || currentProposal.is_standalone,
               is_rejected: false,
+              ...(currentProposal.regions && currentProposal.regions.length > 0
+                ? { regions: currentProposal.regions }
+                : {}),
             };
             setApprovals((prev) => deduplicateApprovals(prev, approval));
             setIsInspectionModalOpen(false);
             advanceQueue();
           }}
+        />
+      )}
+
+      {/* Multi-Recipe Page Split Modal */}
+      {currentProposal && (
+        <MultiRecipeSplitModal
+          isOpen={isSplitModalOpen}
+          onClose={() => setIsSplitModalOpen(false)}
+          cardId={currentGroup[0] || currentProposal.ordered_card_ids?.[0] || currentProposal.front_card_id || ''}
+          imageUrl={
+            (currentGroup[0] || currentProposal.ordered_card_ids?.[0] || currentProposal.front_card_id)
+              ? api.getCardImageUrl(
+                  currentGroup[0] || currentProposal.ordered_card_ids?.[0] || currentProposal.front_card_id || '',
+                  sessionId
+                )
+              : null
+          }
+          initialTitles={currentProposal.visible_titles}
+          initialRegions={currentProposal.regions}
+          recipeCountEstimate={currentProposal.recipe_count_estimate}
+          onCreateSplitProposals={handleCreateSplitProposals}
         />
       )}
     </div>

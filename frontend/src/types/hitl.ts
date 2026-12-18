@@ -79,6 +79,14 @@ export interface SetVerification {
   prompt_version?: string;
 }
 
+export interface CardRegion {
+  region_id: string;
+  parent_card_id: string;
+  bbox?: [number, number, number, number] | null;
+  label?: string | null;
+  role?: string | null;
+}
+
 export interface CorrelationProposal {
   proposal_id: string;
   ordered_card_ids: string[];
@@ -101,6 +109,10 @@ export interface CorrelationProposal {
   evidence_quotes?: string[];
   flags?: string[];
   is_low_confidence?: boolean;
+  contains_multiple_recipes?: boolean;
+  recipe_count_estimate?: number;
+  visible_titles?: string[];
+  regions?: CardRegion[];
 }
 
 export enum HitlItemType {
@@ -137,8 +149,10 @@ export interface HitlApproval {
   back_card_id?: string | null;
   card_ids?: string[];
   reverse_roles?: boolean;
+  regions?: CardRegion[];
 }
 
+export type CardSequenceApproval = HitlApproval;
 export type CardPairApproval = HitlApproval;
 
 export interface ApprovalPayload {
