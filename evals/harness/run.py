@@ -34,11 +34,17 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("google_genai").setLevel(logging.WARNING)
 
 
-def compute_deck_timeout(img_count: int, explicit_timeout: Optional[int] = None) -> int:
+def compute_deck_timeout(
+    img_count: int,
+    explicit_timeout: Optional[int] = None,
+    *,
+    use_batch_api: bool = False,
+) -> int:
     """Computes deck timeout scaling with deck size (base 180s + 30s per image, min 300s)."""
-    if explicit_timeout is not None:
-        return explicit_timeout
-    return max(300, 180 + 30 * img_count)
+    base = explicit_timeout if explicit_timeout is not None else max(300, 180 + 30 * img_count)
+    if use_batch_api:
+        return max(base, 3600)
+    return base
 
 ENV_ALLOWLIST = {
     "PATH",
@@ -324,6 +330,7 @@ def run_benchmark(
     seed: int = 42,
     budget_usd: Optional[float] = None,
     max_calls: Optional[int] = None,
+    use_batch_api: bool = False,
 ) -> Dict[str, Any]:
     """Runs black-box SUT evaluation across deck corpora and outputs rb-out/1 artifacts."""
     eff_profile = model_profile or profile
@@ -455,6 +462,8 @@ def run_benchmark(
                 cmd.extend(["--max-calls", str(max_calls)])
             if oracle_file_path:
                 cmd.extend(["--image-sets", str(oracle_file_path)])
+            if use_batch_api:
+                cmd.append("--batch")
 
             # Scrubbed execution environment with a private HOME/TMPDIR/XDG sandbox (RT3-01)
             sandbox_ctx = tempfile.TemporaryDirectory(prefix="rb_sbx_")
@@ -462,7 +471,11 @@ def run_benchmark(
             sandbox = prepare_sut_sandbox(sandbox_ctx.name)
             sut_env = build_scrubbed_env(allow_live_key=has_live_key, sandbox=sandbox, allow_roots=[str(temp_dir)])
 
-            eff_deck_timeout = compute_deck_timeout(len(img_paths), timeout_s)
+            eff_deck_timeout = compute_deck_timeout(
+                len(img_paths),
+                timeout_s,
+                use_batch_api=use_batch_api,
+            )
             _log(f"Executing SUT subprocess for deck '{deck_id}' (cwd={temp_dir}, timeout={eff_deck_timeout}s)...")
             try:
                 proc = subprocess.run(
@@ -744,6 +757,7 @@ def run_benchmark(
 
 
 execute_run = run_benchmark
+run_eval = run_benchmark
 
 
 def create_run_parser() -> argparse.ArgumentParser:
@@ -775,6 +789,12 @@ def create_run_parser() -> argparse.ArgumentParser:
     parser.add_argument("--budget-usd", type=float, default=None, help="Evaluation run spending cap in USD (WP-B3)")
     parser.add_argument("--max-calls", type=int, default=None, help="Maximum number of LLM generation calls (WP-B3)")
     parser.add_argument("--timeout", type=int, default=None, help="Per-deck timeout override in seconds (default: scaled by deck size)")
+    parser.add_argument(
+        "--batch",
+        action="store_true",
+        default=False,
+        help="Use Gemini Batch API (50%% cost discount, async job polling) for SUT execution",
+    )
     return parser
 
 
@@ -798,6 +818,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             timeout_s=args.timeout,
             budget_usd=args.budget_usd,
             max_calls=args.max_calls,
+            use_batch_api=args.batch,
         )
 
         print(f"Benchmark run complete. Status: {res.get('status')}. Artifacts in {args.out}")

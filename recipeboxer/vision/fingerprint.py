@@ -16,7 +16,7 @@ import logging
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from PIL import Image, ImageFilter
 from pydantic import BaseModel, Field, model_validator
@@ -509,13 +509,7 @@ class GeminiVisualExtractor:
                 return cached_fp
 
         # 1. Single path: injected llm_client or create_llm_client(self.settings)
-        active_llm = self.llm_client or create_llm_client(self.settings)
-        if active_llm is None and self.api_key and not self.api_key.startswith("mock"):
-            try:
-                from recipeboxer.ai.client import GenAIClient
-                active_llm = GenAIClient(api_key=self.api_key, settings=self.settings)
-            except Exception:
-                active_llm = None
+        active_llm = self._resolve_active_client()
 
         if active_llm is not None:
             fp = await self._call_llm_client_fingerprint(
@@ -534,6 +528,196 @@ class GeminiVisualExtractor:
             degraded=True,
             degraded_reason="Offline pixel-only analysis (no API key configured)",
         )
+
+    def _resolve_active_client(self, client: Optional[LLMClient] = None) -> Optional[LLMClient]:
+        """Resolves the active LLMClient from override, instance, settings, or API key."""
+        active_llm = client or self.llm_client or create_llm_client(self.settings)
+        if active_llm is None and self.api_key and not self.api_key.startswith("mock"):
+            try:
+                from recipeboxer.ai.client import GenAIClient
+                active_llm = GenAIClient(api_key=self.api_key, settings=self.settings)
+            except Exception:
+                active_llm = None
+        return active_llm
+
+    def _build_fingerprint_request(self, image_bytes: bytes) -> LLMRequest:
+        """Constructs an LLMRequest for Stage 2 visual fingerprinting."""
+        prompt_record = get_prompt("fingerprint_v2")
+        model = self.settings.get_stage_model(LLMStage.FINGERPRINT)
+        parts: List[Union[TextPart, ImagePart]] = [
+            TextPart(text="Analyze the provided recipe card image and extract a complete visual fingerprint."),
+        ]
+        if image_bytes:
+            parts.append(ImagePart(data=image_bytes, label="recipe_card_image"))
+        return LLMRequest(
+            stage=LLMStage.FINGERPRINT,
+            model=model,
+            system_instruction=prompt_record.text,
+            parts=parts,
+            response_model=FingerprintV2Response,
+            temperature=0.0,
+        )
+
+    @staticmethod
+    def _raise_mapped_fingerprint_error(exc: Exception, card_ids: List[str]) -> None:
+        """Maps client/transport exceptions to typed FingerprintUnavailable or re-raises BudgetExceeded."""
+        if isinstance(exc, (FingerprintUnavailable, BudgetExceeded)):
+            raise exc
+        if isinstance(exc, StageUnavailableError):
+            raise FingerprintUnavailable(
+                str(exc),
+                reason=getattr(exc, "reason", FailureReason.MODEL_UNAVAILABLE),
+                card_ids=card_ids,
+                retryable=getattr(exc, "retryable", True),
+                details=getattr(exc, "details", {}),
+            ) from exc
+        reason = FailureReason.MODEL_UNAVAILABLE
+        err_msg = str(exc).lower()
+        if isinstance(exc, (TimeoutError, asyncio.TimeoutError)) or "timeout" in err_msg or "timed out" in err_msg or "deadline" in err_msg:
+            reason = FailureReason.TIMEOUT
+        elif "rate" in err_msg or "quota" in err_msg or "429" in err_msg:
+            reason = FailureReason.RATE_LIMITED
+        elif "schema" in err_msg or "validation" in err_msg:
+            reason = FailureReason.SCHEMA_VALIDATION
+        elif "invalid" in err_msg or "json" in err_msg:
+            reason = FailureReason.INVALID_RESPONSE
+        raise FingerprintUnavailable(
+            f"Gemini LLMClient fingerprint call failed: {exc}",
+            reason=reason,
+            card_ids=card_ids,
+        ) from exc
+
+    @staticmethod
+    def _parse_fingerprint_response(
+        resp: Any,
+        card_id: str,
+        image_path: str,
+        sha256_hash: str,
+    ) -> VisualFingerprint:
+        """Parses an LLMResponse into a VisualFingerprint."""
+        if getattr(resp, "parsed", None) is None and getattr(resp, "raw_text", None):
+            try:
+                from recipeboxer.ai.client import _extract_json_text
+                cleaned = _extract_json_text(resp.raw_text)
+                parsed_data = json.loads(cleaned)
+                return _map_payload_to_fingerprint(parsed_data, card_id, image_path, sha256_hash)
+            except Exception as exc:
+                raise FingerprintUnavailable(
+                    f"Failed to parse fingerprint JSON from LLMClient: {exc}",
+                    reason=FailureReason.INVALID_RESPONSE,
+                    card_ids=[card_id],
+                ) from exc
+        if getattr(resp, "parsed", None) is not None:
+            return _map_payload_to_fingerprint(resp.parsed, card_id, image_path, sha256_hash)
+        raise FingerprintUnavailable(
+            "Model returned no fingerprint payload",
+            reason=FailureReason.INVALID_RESPONSE,
+            card_ids=[card_id],
+        )
+
+    def _get_from_cache(
+        self,
+        cache: Optional[FingerprintCache],
+        image_sha256: str,
+        image_path: str,
+        card_id: str,
+    ) -> Optional[VisualFingerprint]:
+        if cache is None:
+            return None
+        cache_key = self.compute_cache_key(image_sha256)
+        fp = cache.get(cache_key, image_path=image_path)
+        if fp is not None:
+            fp.card_id = card_id
+            fp.image_path = image_path
+            fp.sha256_hash = image_sha256
+        return fp
+
+    def _put_to_cache(self, cache: Optional[FingerprintCache], fp: VisualFingerprint) -> None:
+        if cache is None or fp.degraded:
+            return
+        cache_key = self.compute_cache_key(fp.sha256_hash)
+        cache.put(fp.model_copy(update={"sha256_hash": cache_key}))
+
+    async def extract_batch(
+        self,
+        cards: Sequence[Union[ScannedCard, Path, str, bytes, Image.Image]],
+        *,
+        cache: Optional[FingerprintCache] = None,
+        llm_client: Optional[LLMClient] = None,
+    ) -> List[VisualFingerprint]:
+        """Extracts VisualFingerprints for a sequence of cards, using Batch API when enabled.
+
+        Checks FingerprintCache first, submits all uncached cards via ``generate_batch()``
+        when ``getattr(active_client, "use_batch_api", False)`` is True, and falls back
+        to the per-card ``extract()`` path otherwise.
+        """
+        if not cards:
+            return []
+
+        eff_cache = cache if cache is not None else self.cache
+        active_llm = self._resolve_active_client(client=llm_client)
+
+        if getattr(active_llm, "use_batch_api", False) is not True:
+            # Preserve existing per-card path when batch API is disabled
+            if cache is None and llm_client is None:
+                return [await self.extract(card) for card in cards]
+            out: List[VisualFingerprint] = []
+            for card in cards:
+                image_bytes, image_path_str, resolved_id, resolved_hash = self._resolve_card_input(card)
+                cached_fp = self._get_from_cache(eff_cache, resolved_hash, image_path_str, resolved_id)
+                if cached_fp is not None:
+                    out.append(cached_fp)
+                    continue
+                if active_llm is not None:
+                    fp = await self._call_llm_client_fingerprint(
+                        image_bytes, resolved_id, image_path_str, resolved_hash, client=active_llm
+                    )
+                    self._put_to_cache(eff_cache, fp)
+                else:
+                    fp = self._extract_offline_fingerprint(
+                        image_bytes,
+                        resolved_id,
+                        image_path_str,
+                        resolved_hash,
+                        degraded=True,
+                        degraded_reason="Offline pixel-only analysis (no API key configured)",
+                    )
+                out.append(fp)
+            return out
+
+        results: List[Optional[VisualFingerprint]] = [None] * len(cards)
+        uncached: List[Tuple[int, bytes, str, str, str]] = []
+        for idx, card in enumerate(cards):
+            image_bytes, image_path_str, resolved_id, resolved_hash = self._resolve_card_input(card)
+            cached_fp = self._get_from_cache(eff_cache, resolved_hash, image_path_str, resolved_id)
+            if cached_fp is not None:
+                results[idx] = cached_fp
+            else:
+                uncached.append((idx, image_bytes, image_path_str, resolved_id, resolved_hash))
+
+        if not uncached:
+            return [fp for fp in results if fp is not None]
+
+        reqs = [self._build_fingerprint_request(item[1]) for item in uncached]
+        card_ids = [item[3] for item in uncached]
+        try:
+            resps = await active_llm.generate_batch(reqs)  # type: ignore[union-attr]
+        except Exception as exc:
+            self._raise_mapped_fingerprint_error(exc, card_ids)
+
+        if len(resps) != len(uncached):
+            raise FingerprintUnavailable(
+                f"Batch fingerprint response count mismatch: expected {len(uncached)}, got {len(resps)}",
+                reason=FailureReason.INVALID_RESPONSE,
+                card_ids=card_ids,
+            )
+
+        for (idx, _img_bytes, image_path_str, resolved_id, resolved_hash), resp in zip(uncached, resps):
+            fp = self._parse_fingerprint_response(resp, resolved_id, image_path_str, resolved_hash)
+            self._put_to_cache(eff_cache, fp)
+            results[idx] = fp
+
+        return [fp for fp in results if fp is not None]
 
     def extract_sync(
         self,
@@ -607,79 +791,14 @@ class GeminiVisualExtractor:
                 card_ids=[card_id],
             )
 
-        prompt_record = get_prompt("fingerprint_v2")
-        model = self.settings.get_stage_model(LLMStage.FINGERPRINT)
-
-        parts: List[Union[TextPart, ImagePart]] = [
-            TextPart(text="Analyze the provided recipe card image and extract a complete visual fingerprint."),
-        ]
-        if image_bytes:
-            parts.append(ImagePart(data=image_bytes, label="recipe_card_image"))
-
-        req = LLMRequest(
-            stage=LLMStage.FINGERPRINT,
-            model=model,
-            system_instruction=prompt_record.text,
-            parts=parts,
-            response_model=FingerprintV2Response,
-            temperature=0.0,
-        )
-
+        req = self._build_fingerprint_request(image_bytes)
+        resp: Any = None
         try:
             resp = await active_client.generate(req)
-        except FingerprintUnavailable:
-            raise
-        except BudgetExceeded:
-            raise
-        except StageUnavailableError as exc:
-            raise FingerprintUnavailable(
-                str(exc),
-                reason=getattr(exc, "reason", FailureReason.MODEL_UNAVAILABLE),
-                card_ids=[card_id],
-                retryable=getattr(exc, "retryable", True),
-                details=getattr(exc, "details", {}),
-            ) from exc
         except Exception as exc:
-            reason = FailureReason.MODEL_UNAVAILABLE
-            err_msg = str(exc).lower()
-            if isinstance(exc, (TimeoutError, asyncio.TimeoutError)) or "timeout" in err_msg or "timed out" in err_msg or "deadline" in err_msg:
-                reason = FailureReason.TIMEOUT
-            elif "rate" in err_msg or "quota" in err_msg or "429" in err_msg:
-                reason = FailureReason.RATE_LIMITED
-            elif "schema" in err_msg or "validation" in err_msg:
-                reason = FailureReason.SCHEMA_VALIDATION
-            elif "invalid" in err_msg or "json" in err_msg:
-                reason = FailureReason.INVALID_RESPONSE
+            self._raise_mapped_fingerprint_error(exc, [card_id])
 
-
-            raise FingerprintUnavailable(
-                f"Gemini LLMClient fingerprint call failed: {exc}",
-                reason=reason,
-                card_ids=[card_id],
-            ) from exc
-
-        if resp.parsed is None and resp.raw_text:
-            try:
-                from recipeboxer.ai.client import _extract_json_text
-                cleaned = _extract_json_text(resp.raw_text)
-                parsed_data = json.loads(cleaned)
-                fp = _map_payload_to_fingerprint(parsed_data, card_id, image_path, sha256_hash)
-            except Exception as exc:
-                raise FingerprintUnavailable(
-                    f"Failed to parse fingerprint JSON from LLMClient: {exc}",
-                    reason=FailureReason.INVALID_RESPONSE,
-                    card_ids=[card_id],
-                ) from exc
-        elif resp.parsed is not None:
-            fp = _map_payload_to_fingerprint(resp.parsed, card_id, image_path, sha256_hash)
-        else:
-            raise FingerprintUnavailable(
-                "Model returned no fingerprint payload",
-                reason=FailureReason.INVALID_RESPONSE,
-                card_ids=[card_id],
-            )
-
-        return fp
+        return self._parse_fingerprint_response(resp, card_id, image_path, sha256_hash)
 
 
 
@@ -857,4 +976,19 @@ class GeminiVisualExtractor:
             visible_titles=[],
             proposed_regions=[],
         )
+
+
+FingerprintExtractor = GeminiVisualExtractor
+
+
+async def extract_fingerprints_batch(
+    cards: Sequence[Union[ScannedCard, Path, str, bytes, Image.Image]],
+    *,
+    extractor: Optional[GeminiVisualExtractor] = None,
+    cache: Optional[FingerprintCache] = None,
+    llm_client: Optional[LLMClient] = None,
+) -> List[VisualFingerprint]:
+    """Convenience helper invoking GeminiVisualExtractor.extract_batch."""
+    active_extractor = extractor or GeminiVisualExtractor(llm_client=llm_client, cache=cache)
+    return await active_extractor.extract_batch(cards, cache=cache, llm_client=llm_client)
 

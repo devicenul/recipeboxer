@@ -36,6 +36,7 @@ from recipeboxer.ingestion.runner import (
     IngestionConfig,
     IngestionMode,
     IngestionProgress,
+    IngestionResult,
     IngestionRunner,
 )
 from recipeboxer.ingestion.scanner import ScannedCard, scan_card_directory
@@ -458,6 +459,8 @@ class RecipeBoxerAgent:
                 session.state = PipelineState.FINGERPRINTING
                 ingestion_config = self._resolve_ingestion_config(session.config)
                 extractor_fn = self._resolve_extractor_callable(session)
+                ext_target = session.extractor or self.visual_extractor
+                stage2_llm_client = self._resolve_session_llm_client(session, ext_target=ext_target)
 
                 async def _fingerprint_progress(prog: IngestionProgress) -> None:
                     session.progress_metrics.fingerprinted = len(skipped_cards) + prog.processed_cards
@@ -469,11 +472,27 @@ class RecipeBoxerAgent:
                 )
 
                 try:
-                    ingestion_result = await runner.run(
-                        cards=cards_to_fingerprint,
-                        progress_callback=_fingerprint_progress,
-                        cancellation_token=session.cancellation_token,
-                    )
+                    if (
+                        getattr(stage2_llm_client, "use_batch_api", False) is True
+                        and hasattr(ext_target, "extract_batch")
+                    ):
+                        batch_fps = await ext_target.extract_batch(
+                            cards_to_fingerprint,
+                            cache=effective_cache,
+                            llm_client=stage2_llm_client,
+                        )
+                        ingestion_result = IngestionResult(
+                            fingerprints=batch_fps,
+                            total_cards=len(cards_to_fingerprint),
+                            newly_extracted=len(batch_fps),
+                        )
+                        session.progress_metrics.fingerprinted = len(skipped_cards) + len(batch_fps)
+                    else:
+                        ingestion_result = await runner.run(
+                            cards=cards_to_fingerprint,
+                            progress_callback=_fingerprint_progress,
+                            cancellation_token=session.cancellation_token,
+                        )
                 except BudgetExceeded as be:
                     logger.warning(f"[{session.session_id}] Budget exceeded during fingerprinting: {be}")
                     fail = be.to_failure()
@@ -617,15 +636,11 @@ class RecipeBoxerAgent:
                             correlation_result = await self._run_custom_optimizer(custom_optimizer, new_fps)
                     else:
                         engine = session.grouping_engine or self.grouping_engine
-                        eff_llm_client = session.mock_client
-                        if eff_llm_client is None:
-                            if hasattr(self.visual_extractor, "llm_client") and self.visual_extractor.llm_client:
-                                eff_llm_client = self.visual_extractor.llm_client
-                            elif hasattr(self, "llm_client") and getattr(self, "llm_client", None):
-                                eff_llm_client = self.llm_client
-                            elif has_usable_gemini_key(session.settings):
-                                from recipeboxer.ai.client import create_llm_client
-                                eff_llm_client = create_llm_client(settings=session.settings)
+                        eff_llm_client = self._resolve_session_llm_client(
+                            session,
+                            ext_target=getattr(session, "extractor", None),
+                        )
+                        scan_order_mode = self._resolve_scan_order_mode(session.config)
 
                         grouping_result = await engine.group(
                             fps=new_fps,
@@ -633,6 +648,7 @@ class RecipeBoxerAgent:
                             llm_client=eff_llm_client,
                             settings=session.settings,
                             embedder=getattr(self, "embedder", None),
+                            scan_order_mode=scan_order_mode,
                         )
                         session.grouping_result = grouping_result
                         correlation_result = CorrelationResult(
@@ -671,6 +687,7 @@ class RecipeBoxerAgent:
                             llm_client=eff_llm_client,
                             settings=session.settings,
                             embedder=getattr(self, "embedder", None),
+                            scan_order_mode=scan_order_mode,
                         )
                         session.grouping_result = grouping_result
                         correlation_result = CorrelationResult(
@@ -1205,6 +1222,54 @@ class RecipeBoxerAgent:
             session.errors.append(str(exc))
             logger.error(f"[{session.session_id}] Pipeline failed: {exc}", exc_info=True)
 
+    def _resolve_use_batch_api(self, session: PipelineSession) -> bool:
+        """Resolves whether Batch API execution is enabled for this session."""
+        cfg = getattr(session, "config", None)
+        if isinstance(cfg, dict):
+            if "use_batch_api" in cfg and cfg["use_batch_api"] is not None:
+                return bool(cfg["use_batch_api"])
+        elif cfg is not None and hasattr(cfg, "use_batch_api"):
+            fields_set = getattr(cfg, "model_fields_set", None)
+            if fields_set is None or "use_batch_api" in fields_set:
+                return bool(getattr(cfg, "use_batch_api", False))
+            if getattr(cfg, "use_batch_api", False):
+                return True
+        return bool(getattr(getattr(session, "settings", None), "use_batch_api", False))
+
+    @staticmethod
+    def _resolve_scan_order_mode(config: Any) -> Any:
+        """Extracts scan_order_mode from session config, defaulting to 'unordered'."""
+        if isinstance(config, dict):
+            val = config.get("scan_order_mode")
+            return val if val is not None else "unordered"
+        val = getattr(config, "scan_order_mode", None)
+        return val if val is not None else "unordered"
+
+    def _resolve_session_llm_client(
+        self,
+        session: PipelineSession,
+        *,
+        ext_target: Optional[Any] = None,
+    ) -> Optional[Any]:
+        """Resolves the active LLMClient for a session, forwarding use_batch_api when creating GenAIClient."""
+        eff_client = session.mock_client
+        if eff_client is None and ext_target is not None:
+            if isinstance(ext_target, LLMClient):
+                eff_client = ext_target
+            elif getattr(ext_target, "llm_client", None):
+                eff_client = ext_target.llm_client
+        if eff_client is None and hasattr(self.visual_extractor, "llm_client") and self.visual_extractor.llm_client:
+            eff_client = self.visual_extractor.llm_client
+        if eff_client is None and hasattr(self, "llm_client") and getattr(self, "llm_client", None):
+            eff_client = self.llm_client
+        if eff_client is None and has_usable_gemini_key(session.settings):
+            from recipeboxer.ai.client import create_llm_client
+            eff_client = create_llm_client(
+                settings=session.settings,
+                use_batch_api=self._resolve_use_batch_api(session),
+            )
+        return eff_client
+
     def _resolve_scans_dir(self, config: Any) -> str:
         """Extract scans_dir from config object or dict."""
         if hasattr(config, "scans_dir") and config.scans_dir:
@@ -1431,6 +1496,7 @@ class RecipeBoxerAgent:
                         effective_client = create_llm_client(
                             session.settings,
                             api_key=getattr(extractor, "api_key", None),
+                            use_batch_api=self._resolve_use_batch_api(session),
                         )
                     fps_with_paths = [
                         fp

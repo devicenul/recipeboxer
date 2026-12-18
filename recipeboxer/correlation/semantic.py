@@ -374,6 +374,11 @@ class SetVerifier:
         self._cache = cache if cache is not None else {}
         self.use_text_first = use_text_first
 
+    @property
+    def client(self) -> Optional[LLMClient]:
+        """Compatibility alias exposing the configured LLMClient."""
+        return self.llm_client
+
     def _cache_get(self, key: str) -> Optional[SetVerification]:
         if isinstance(self._cache, dict):
             return self._cache.get(key)
@@ -389,12 +394,31 @@ class SetVerifier:
         elif hasattr(self._cache, "__setitem__"):
             self._cache[key] = value
 
-    async def _execute_verify_call(
+    @staticmethod
+    def _prepare_shuffled_candidates(
+        anchor: VisualFingerprint,
+        candidates: List[VisualFingerprint],
+    ) -> Tuple[List[VisualFingerprint], Dict[str, str]]:
+        """Deterministic randomized candidate order seeded from content hashes."""
+        base_candidates = sorted(candidates, key=lambda c: (c.sha256_hash or "", c.card_id))
+        cand_hashes_str = ",".join(sorted(c.sha256_hash or "" for c in candidates))
+        seed_material = f"{anchor.sha256_hash or ''}:{cand_hashes_str}"
+        seed_int = int(hashlib.sha256(seed_material.encode("utf-8")).hexdigest()[:16], 16)
+        rng = random.Random(seed_int)
+
+        shuffled_candidates = list(base_candidates)
+        rng.shuffle(shuffled_candidates)
+
+        label_to_card_id: Dict[str, str] = {}
+        for i, cand in enumerate(shuffled_candidates):
+            label_to_card_id[f"Candidate {i + 1}"] = cand.card_id
+        return shuffled_candidates, label_to_card_id
+
+    def _build_verify_request(
         self,
         anchor: VisualFingerprint,
         candidates: List[VisualFingerprint],
         shuffled_candidates: List[VisualFingerprint],
-        label_to_card_id: Dict[str, str],
         images: Optional[ImageProvider],
         prec: PromptRecord,
         is_ext_anchor: bool,
@@ -402,8 +426,8 @@ class SetVerifier:
         include_images: bool,
         include_full_transcript: bool,
         mode_label: str,
-    ) -> SetVerification:
-        """Executes a single SetVerifier LLM call (either text-only or multimodal) and validates quotes."""
+    ) -> LLMRequest:
+        """Constructs an LLMRequest for a single SetVerifier call."""
         parts: List[Union[TextPart, ImagePart]] = []
 
         if include_images:
@@ -444,7 +468,7 @@ class SetVerifier:
                 if cand_bytes:
                     parts.append(ImagePart(data=cand_bytes, label=cand_lbl))
 
-        req = LLMRequest(
+        return LLMRequest(
             stage=LLMStage.SET_VERIFY,
             model=self.model_name,
             system_instruction=prec.text,
@@ -458,28 +482,34 @@ class SetVerifier:
             },
         )
 
-        try:
-            resp = await self.llm_client.generate(req)  # type: ignore[union-attr]
-        except BudgetExceeded:
-            raise
-        except SemanticVerificationUnavailable:
-            raise
-        except StageUnavailableError as exc:
+    @staticmethod
+    def _raise_mapped_verify_error(exc: Exception, card_ids: List[str]) -> None:
+        """Maps client/transport exceptions to SemanticVerificationUnavailable or re-raises BudgetExceeded."""
+        if isinstance(exc, (BudgetExceeded, SemanticVerificationUnavailable)):
+            raise exc
+        if isinstance(exc, StageUnavailableError):
             raise SemanticVerificationUnavailable(
                 f"Semantic verification stage unavailable: {exc}",
                 reason=exc.reason,
-                card_ids=[anchor.card_id] + [c.card_id for c in candidates],
+                card_ids=card_ids,
                 retryable=exc.retryable,
                 details=exc.details,
             ) from exc
-        except Exception as exc:
-            raise SemanticVerificationUnavailable(
-                f"LLMClient generate failed during set verification: {exc}",
-                reason=FailureReason.MODEL_UNAVAILABLE,
-                card_ids=[anchor.card_id] + [c.card_id for c in candidates],
-            ) from exc
+        raise SemanticVerificationUnavailable(
+            f"LLMClient generate failed during set verification: {exc}",
+            reason=FailureReason.MODEL_UNAVAILABLE,
+            card_ids=card_ids,
+        ) from exc
 
-        # Parse structured output
+    def _parse_verify_response(
+        self,
+        resp: Any,
+        anchor: VisualFingerprint,
+        candidates: List[VisualFingerprint],
+        label_to_card_id: Dict[str, str],
+        prec: PromptRecord,
+    ) -> SetVerification:
+        """Parses an LLMResponse into a validated SetVerification domain object."""
         parsed: Optional[SetVerificationResponse] = None
         if resp.parsed is not None:
             if isinstance(resp.parsed, SetVerificationResponse):
@@ -584,6 +614,40 @@ class SetVerifier:
             prompt_version=prec.version,
         )
 
+    async def _execute_verify_call(
+        self,
+        anchor: VisualFingerprint,
+        candidates: List[VisualFingerprint],
+        shuffled_candidates: List[VisualFingerprint],
+        label_to_card_id: Dict[str, str],
+        images: Optional[ImageProvider],
+        prec: PromptRecord,
+        is_ext_anchor: bool,
+        *,
+        include_images: bool,
+        include_full_transcript: bool,
+        mode_label: str,
+    ) -> SetVerification:
+        """Executes a single SetVerifier LLM call (either text-only or multimodal) and validates quotes."""
+        req = self._build_verify_request(
+            anchor=anchor,
+            candidates=candidates,
+            shuffled_candidates=shuffled_candidates,
+            images=images,
+            prec=prec,
+            is_ext_anchor=is_ext_anchor,
+            include_images=include_images,
+            include_full_transcript=include_full_transcript,
+            mode_label=mode_label,
+        )
+        resp: Any = None
+        try:
+            resp = await self.llm_client.generate(req)  # type: ignore[union-attr]
+        except Exception as exc:
+            self._raise_mapped_verify_error(exc, [anchor.card_id] + [c.card_id for c in candidates])
+
+        return self._parse_verify_response(resp, anchor, candidates, label_to_card_id, prec)
+
     async def verify(
         self,
         anchor: VisualFingerprint,
@@ -651,19 +715,7 @@ class SetVerifier:
                 card_ids=[anchor.card_id] + [c.card_id for c in candidates],
             )
 
-        # Deterministic randomized candidate order seeded from content hashes
-        base_candidates = sorted(candidates, key=lambda c: (c.sha256_hash or "", c.card_id))
-        cand_hashes_str = ",".join(sorted(c.sha256_hash or "" for c in candidates))
-        seed_material = f"{anchor.sha256_hash or ''}:{cand_hashes_str}"
-        seed_int = int(hashlib.sha256(seed_material.encode("utf-8")).hexdigest()[:16], 16)
-        rng = random.Random(seed_int)
-
-        shuffled_candidates = list(base_candidates)
-        rng.shuffle(shuffled_candidates)
-
-        label_to_card_id: Dict[str, str] = {}
-        for i, cand in enumerate(shuffled_candidates):
-            label_to_card_id[f"Candidate {i + 1}"] = cand.card_id
+        shuffled_candidates, label_to_card_id = self._prepare_shuffled_candidates(anchor, candidates)
 
         eff_text_first = self.use_text_first if use_text_first is None else use_text_first
         if eff_text_first and _can_use_text_first([anchor] + candidates):
@@ -712,6 +764,191 @@ class SetVerifier:
         )
         self._cache_set(cache_key, result)
         return result
+
+    async def verify_batch(
+        self,
+        jobs: Sequence[
+            Union[
+                Tuple[VisualFingerprint, List[VisualFingerprint]],
+                Tuple[str, VisualFingerprint, List[VisualFingerprint]],
+            ]
+        ],
+        images: Optional[ImageProvider] = None,
+        *,
+        use_text_first: Optional[bool] = None,
+    ) -> List[SetVerification]:
+        """Verifies multiple anchor/candidate sets, submitting via generate_batch when enabled.
+
+        Each entry in ``jobs`` may be ``(anchor, candidates)`` or ``(anchor_id, anchor, candidates)``.
+        When ``getattr(self.llm_client, "use_batch_api", False)`` is True, all uncached pass-1
+        verification requests are submitted together via ``await self.llm_client.generate_batch(reqs)``
+        (with a second batch call only for text-first results landing in the ambiguous confidence band).
+        When ``use_batch_api`` is False, preserves the existing per-job ``verify()`` path.
+        """
+        if not jobs:
+            return []
+
+        normalized_jobs: List[Tuple[VisualFingerprint, List[VisualFingerprint]]] = []
+        for job in jobs:
+            if len(job) == 2:
+                anchor, candidates = job
+            elif len(job) == 3:
+                _anchor_id, anchor, candidates = job
+            else:
+                raise ValueError(f"Invalid SetVerifier job tuple of length {len(job)}")
+            normalized_jobs.append((anchor, list(candidates)))
+
+        results: List[Optional[SetVerification]] = [None] * len(normalized_jobs)
+        uncached: List[Tuple[int, VisualFingerprint, List[VisualFingerprint], bool, PromptRecord, str]] = []
+
+        for idx, (anchor, candidates) in enumerate(normalized_jobs):
+            is_ext_anchor = _is_continuation_anchor(anchor)
+            prec = self.ext_prompt_record if is_ext_anchor else self.prompt_record
+            if not candidates:
+                results[idx] = SetVerification(
+                    anchor=anchor.card_id,
+                    continuations=[],
+                    rejected=[],
+                    evidence_quotes=[],
+                    confidence=None,
+                    flags=[],
+                    model=self.model_name,
+                    prompt_id=prec.id,
+                    prompt_version=prec.version,
+                )
+                continue
+
+            cache_key = compute_set_verify_cache_key(
+                anchor.sha256_hash or "",
+                [c.sha256_hash or "" for c in candidates],
+                self.model_name,
+                prec.version,
+            )
+            cached = self._cache_get(cache_key)
+            if cached is None and hasattr(self._cache, "get_by_anchor"):
+                cached = self._cache.get_by_anchor(anchor.card_id)
+            if cached is not None:
+                results[idx] = cached
+                continue
+
+            uncached.append((idx, anchor, candidates, is_ext_anchor, prec, cache_key))
+
+        if not uncached:
+            return [r for r in results if r is not None]
+
+        if self.llm_client is None:
+            all_card_ids: List[str] = []
+            for _idx, anchor, candidates, _ext, _prec, _ck in uncached:
+                all_card_ids.append(anchor.card_id)
+                all_card_ids.extend(c.card_id for c in candidates)
+            raise SemanticVerificationUnavailable(
+                "No LLM client configured for set-level verification",
+                reason=FailureReason.NO_API_KEY,
+                card_ids=all_card_ids,
+            )
+
+        if getattr(self.llm_client, "use_batch_api", False) is not True:
+            max_conc = max(1, int(getattr(self.settings, "llm_max_concurrency", 8) or 8))
+            sem = asyncio.Semaphore(max_conc)
+
+            async def _run_rt(item: Tuple[int, VisualFingerprint, List[VisualFingerprint], bool, PromptRecord, str]) -> Tuple[int, SetVerification]:
+                idx, anchor, candidates, _ext, _prec, _ck = item
+                async with sem:
+                    return idx, await self.verify(anchor, candidates, images=images, use_text_first=use_text_first)
+
+            rt_results = await asyncio.gather(*(_run_rt(it) for it in uncached))
+            for idx, ver in rt_results:
+                results[idx] = ver
+            return [r for r in results if r is not None]
+
+        # Batch API path: submit all pass-1 requests together via generate_batch()
+        eff_text_first = self.use_text_first if use_text_first is None else use_text_first
+        pass1_meta: List[Tuple[int, VisualFingerprint, List[VisualFingerprint], List[VisualFingerprint], Dict[str, str], bool, PromptRecord, str, bool]] = []
+        pass1_reqs: List[LLMRequest] = []
+        pass1_card_ids: List[str] = []
+
+        for idx, anchor, candidates, is_ext_anchor, prec, cache_key in uncached:
+            shuffled_candidates, label_to_card_id = self._prepare_shuffled_candidates(anchor, candidates)
+            is_tf = bool(eff_text_first and _can_use_text_first([anchor] + candidates))
+            req = self._build_verify_request(
+                anchor=anchor,
+                candidates=candidates,
+                shuffled_candidates=shuffled_candidates,
+                images=images,
+                prec=prec,
+                is_ext_anchor=is_ext_anchor,
+                include_images=not is_tf,
+                include_full_transcript=is_tf,
+                mode_label="text_only" if is_tf else "multimodal",
+            )
+            pass1_reqs.append(req)
+            pass1_meta.append((
+                idx, anchor, candidates, shuffled_candidates, label_to_card_id,
+                is_ext_anchor, prec, cache_key, is_tf,
+            ))
+            pass1_card_ids.append(anchor.card_id)
+            pass1_card_ids.extend(c.card_id for c in candidates)
+
+        pass1_resps: Sequence[Any] = []
+        try:
+            pass1_resps = await self.llm_client.generate_batch(pass1_reqs)
+        except Exception as exc:
+            self._raise_mapped_verify_error(exc, pass1_card_ids)
+
+        if len(pass1_resps) != len(pass1_reqs):
+            raise SemanticVerificationUnavailable(
+                f"Batch set verification response count mismatch: expected {len(pass1_reqs)}, got {len(pass1_resps)}",
+                reason=FailureReason.INVALID_RESPONSE,
+                card_ids=pass1_card_ids,
+            )
+
+        escalate_meta: List[Tuple[int, VisualFingerprint, List[VisualFingerprint], Dict[str, str], PromptRecord, str]] = []
+        escalate_reqs: List[LLMRequest] = []
+        escalate_card_ids: List[str] = []
+
+        for meta, resp in zip(pass1_meta, pass1_resps):
+            idx, anchor, candidates, shuffled_candidates, label_to_card_id, is_ext_anchor, prec, cache_key, is_tf = meta
+            ver = self._parse_verify_response(resp, anchor, candidates, label_to_card_id, prec)
+            if is_tf and _is_ambiguous_confidence(ver.confidence):
+                esc_req = self._build_verify_request(
+                    anchor=anchor,
+                    candidates=candidates,
+                    shuffled_candidates=shuffled_candidates,
+                    images=images,
+                    prec=prec,
+                    is_ext_anchor=is_ext_anchor,
+                    include_images=True,
+                    include_full_transcript=True,
+                    mode_label="multimodal_escalated",
+                )
+                escalate_reqs.append(esc_req)
+                escalate_meta.append((idx, anchor, candidates, label_to_card_id, prec, cache_key))
+                escalate_card_ids.append(anchor.card_id)
+                escalate_card_ids.extend(c.card_id for c in candidates)
+            else:
+                self._cache_set(cache_key, ver)
+                results[idx] = ver
+
+        if escalate_reqs:
+            esc_resps: Sequence[Any] = []
+            try:
+                esc_resps = await self.llm_client.generate_batch(escalate_reqs)
+            except Exception as exc:
+                self._raise_mapped_verify_error(exc, escalate_card_ids)
+
+            if len(esc_resps) != len(escalate_reqs):
+                raise SemanticVerificationUnavailable(
+                    f"Batch escalated verification response count mismatch: expected {len(escalate_reqs)}, got {len(esc_resps)}",
+                    reason=FailureReason.INVALID_RESPONSE,
+                    card_ids=escalate_card_ids,
+                )
+
+            for (idx, anchor, candidates, label_to_card_id, prec, cache_key), resp in zip(escalate_meta, esc_resps):
+                mm_ver = self._parse_verify_response(resp, anchor, candidates, label_to_card_id, prec)
+                self._cache_set(cache_key, mm_ver)
+                results[idx] = mm_ver
+
+        return [r for r in results if r is not None]
 
 
 _DEFAULT_SENTINEL = object()
