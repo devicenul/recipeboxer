@@ -8,6 +8,8 @@ from typing import Any, Dict, List, Optional
 import uuid
 from pydantic import BaseModel, Field, computed_field, field_validator, model_validator
 
+from recipeboxer.models.domain import CardRegion
+
 
 class Legibility(str, Enum):
     """Legibility classification for text segments and spans."""
@@ -303,6 +305,10 @@ class Recipe(BaseModel):
     updated_at: Optional[str] = Field(default=None, description="ISO 8601 update timestamp")
     image_urls: List[str] = Field(default_factory=list, description="Preview URLs for associated cards")
     card_ids: List[str] = Field(default_factory=list, description="Card face IDs associated with this recipe")
+    card_regions: List[CardRegion] = Field(
+        default_factory=list,
+        description="Optional card sub-regions associated with this recipe",
+    )
 
     @field_validator("title")
     @classmethod

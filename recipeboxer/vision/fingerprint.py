@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from PIL import Image, ImageFilter
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from recipeboxer.ai.client import ImagePart, LLMClient, LLMRequest, LLMStage, TextPart, create_llm_client
 from recipeboxer.config import get_settings
@@ -28,6 +28,7 @@ from recipeboxer.models.domain import (
     ArtifactType,
     BoundaryText,
     CardQuadrant,
+    CardRegion,
     CardRole,
     InkColor,
     InkInfo,
@@ -54,6 +55,30 @@ logger = logging.getLogger(__name__)
 
 # System instruction loaded dynamically from registry
 FINGERPRINT_SYSTEM_INSTRUCTION = get_prompt("fingerprint_v2").text
+
+
+class ProposedRegionResponse(BaseModel):
+    """Gemini-schema-compatible proposed sub-region for multi-recipe card faces."""
+
+    region_id: str = Field(default="", description="Region identifier")
+    parent_card_id: Optional[str] = Field(default=None, description="Optional parent card identifier")
+    bbox: Optional[List[float]] = Field(
+        default=None,
+        description="Normalized [ymin, xmin, ymax, xmax] bounding box in [0.0, 1.0]",
+    )
+    label: Optional[str] = Field(default=None, description="Optional region label or recipe title")
+    role: Optional[str] = Field(default=None, description="Optional region role")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_card_region(cls, data: Any) -> Any:
+        if isinstance(data, CardRegion):
+            return data.model_dump()
+        if isinstance(data, dict) and isinstance(data.get("bbox"), tuple):
+            copied = dict(data)
+            copied["bbox"] = list(copied["bbox"])
+            return copied
+        return data
 
 
 class FingerprintV2Response(BaseModel):
@@ -172,6 +197,61 @@ class FingerprintV2Response(BaseModel):
         le=1.0,
         description="Overall transcription legibility and OCR confidence in [0.0, 1.0]",
     )
+    contains_multiple_recipes: bool = Field(
+        default=False,
+        description="True when the card/page visibly contains two or more distinct recipes",
+    )
+    recipe_count_estimate: int = Field(
+        default=1,
+        ge=1,
+        description="Estimated count of distinct recipes visible on this card face",
+    )
+    visible_titles: List[str] = Field(
+        default_factory=list,
+        description="List of distinct recipe titles visible on this card face",
+    )
+    proposed_regions: List[ProposedRegionResponse] = Field(
+        default_factory=list,
+        description="Optional proposed sub-regions when multiple recipes appear on one face",
+    )
+
+
+def _coerce_proposed_regions(raw_regions: Any, card_id: str) -> List[CardRegion]:
+    """Maps raw region dicts or response objects to CardRegion models."""
+    regions: List[CardRegion] = []
+    if not raw_regions:
+        return regions
+    for idx, item in enumerate(raw_regions):
+        if isinstance(item, CardRegion):
+            regions.append(item.model_copy(update={"parent_card_id": item.parent_card_id or card_id}))
+            continue
+        item_dict = item.model_dump() if hasattr(item, "model_dump") else item
+        if not isinstance(item_dict, dict):
+            continue
+        raw_bbox = item_dict.get("bbox")
+        bbox_tuple: Optional[Tuple[float, float, float, float]] = None
+        if isinstance(raw_bbox, (list, tuple)) and len(raw_bbox) == 4:
+            try:
+                bbox_tuple = (
+                    float(raw_bbox[0]),
+                    float(raw_bbox[1]),
+                    float(raw_bbox[2]),
+                    float(raw_bbox[3]),
+                )
+            except (TypeError, ValueError):
+                bbox_tuple = None
+        region_id = str(item_dict.get("region_id") or f"{card_id}_reg_{idx + 1}")
+        parent_card_id = str(item_dict.get("parent_card_id") or card_id)
+        regions.append(
+            CardRegion(
+                region_id=region_id,
+                parent_card_id=parent_card_id,
+                bbox=bbox_tuple,
+                label=item_dict.get("label"),
+                role=item_dict.get("role"),
+            )
+        )
+    return regions
 
 
 def compute_fingerprint_cache_key(image_sha256: str, model: str, prompt_version: str) -> str:
@@ -292,6 +372,12 @@ def _map_payload_to_fingerprint(
     raw_ocr_conf = data.get("ocr_confidence")
     ocr_confidence = max(0.0, min(1.0, float(raw_ocr_conf))) if raw_ocr_conf is not None else None
 
+    contains_multiple_recipes = bool(data.get("contains_multiple_recipes", False))
+    raw_rce = data.get("recipe_count_estimate")
+    recipe_count_estimate = max(1, int(raw_rce)) if raw_rce is not None else 1
+    visible_titles = [str(t).strip() for t in (data.get("visible_titles") or []) if str(t).strip()]
+    proposed_regions = _coerce_proposed_regions(data.get("proposed_regions"), card_id)
+
     return VisualFingerprint(
         card_id=card_id,
         image_path=image_path,
@@ -324,6 +410,10 @@ def _map_payload_to_fingerprint(
         illegible_spans=illegible_spans,
         margin_notes=margin_notes,
         ocr_confidence=ocr_confidence,
+        contains_multiple_recipes=contains_multiple_recipes,
+        recipe_count_estimate=recipe_count_estimate,
+        visible_titles=visible_titles,
+        proposed_regions=proposed_regions,
     )
 
 
@@ -762,5 +852,9 @@ class GeminiVisualExtractor:
             illegible_spans=[],
             margin_notes=[],
             ocr_confidence=None,
+            contains_multiple_recipes=False,
+            recipe_count_estimate=1,
+            visible_titles=[],
+            proposed_regions=[],
         )
 
