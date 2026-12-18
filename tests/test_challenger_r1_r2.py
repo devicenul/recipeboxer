@@ -122,12 +122,12 @@ class TestChallengerModelSelectionR1:
         assert "gemini-3.7-pro" not in content, "Invalid model 'gemini-3.7-pro' found in ConfigPanel.tsx"
 
     def test_r1_frontend_session_launcher_default_model(self):
-        """Verify SessionLauncher defaults to gemini-3.8-flash and does not reference gemini-3.7-pro."""
+        """Verify SessionLauncher defaults to gemini-4-hydrogen and does not reference gemini-3.7-pro."""
         launcher_path = Path("frontend/src/components/ingestion/SessionLauncher.tsx")
         assert launcher_path.exists(), "SessionLauncher.tsx missing"
         content = launcher_path.read_text(encoding="utf-8")
 
-        assert "gemini-3.8-flash" in content
+        assert "gemini-4-hydrogen" in content
         assert "gemini-3.7-pro" not in content, "Invalid model 'gemini-3.7-pro' found in SessionLauncher.tsx"
 
     @pytest.mark.asyncio

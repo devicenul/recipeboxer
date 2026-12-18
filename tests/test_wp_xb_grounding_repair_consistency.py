@@ -599,8 +599,9 @@ async def test_self_consistency_flagged_other_model_profile() -> None:
     primary_model = best_settings.get_stage_model(LLMStage.STRUCTURE)
     req = client.requests[0]
     assert req.model != primary_model
-    # When primary is pro, second read switches to flash
-    assert "flash" in req.model.lower()
+    # When primary is pro, second read switches to default flash-tier model
+    from recipeboxer.config import DEFAULT_FLASH_MODEL
+    assert req.model == DEFAULT_FLASH_MODEL
 
     # Now verify that when primary is flash, second read switches to pro
     flash_settings = Settings(
