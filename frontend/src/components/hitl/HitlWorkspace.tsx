@@ -1,12 +1,36 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { CheckCircle2, AlertCircle, AlertTriangle, Loader2, ArrowRight, RefreshCw, Layers } from 'lucide-react';
-import { CorrelationProposal, HitlApproval, CardPairApproval, CorrelationCandidate, HitlItem } from '../../types/hitl';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { CheckCircle2, AlertCircle, AlertTriangle, Loader2, ArrowRight, RefreshCw } from 'lucide-react';
+import {
+  CorrelationProposal,
+  HitlApproval,
+  CorrelationCandidate,
+  HitlItem,
+  CardMembershipInfo,
+} from '../../types/hitl';
 import { RapidQueueCard } from './RapidQueueCard';
 import { CandidateDrawer } from './CandidateDrawer';
 import { MultiCardInspectionModal } from './MultiCardInspectionModal';
 import { Button } from '../common/Button';
 import { useKeyboard } from '../../hooks/useKeyboard';
 import { api } from '../../utils/api';
+
+function stripCardsFromApproval(
+  approval: HitlApproval,
+  removedIds: Set<string>
+): HitlApproval | null {
+  const cards = (approval.ordered_card_ids || approval.card_ids || []).filter(
+    (id) => !removedIds.has(id)
+  );
+  if (cards.length === 0) return null;
+  return {
+    ...approval,
+    ordered_card_ids: cards,
+    card_ids: cards,
+    front_card_id: cards[0],
+    back_card_id: cards[1] || null,
+    is_standalone: cards.length <= 1,
+  };
+}
 
 export interface HitlWorkspaceProps {
   sessionId: string;
@@ -20,6 +44,7 @@ export const HitlWorkspace: React.FC<HitlWorkspaceProps> = ({
   initialBudgetItem,
 }) => {
   const [budgetItem, setBudgetItem] = useState<HitlItem | null>(() => initialBudgetItem || null);
+  const [initialProposals, setInitialProposals] = useState<CorrelationProposal[]>([]);
   const [proposals, setProposals] = useState<CorrelationProposal[]>([]);
   const [currentIndex, setCurrentIndex] = useState<number>(0);
   const [approvals, setApprovals] = useState<HitlApproval[]>([]);
@@ -65,6 +90,7 @@ export const HitlWorkspace: React.FC<HitlWorkspaceProps> = ({
         };
       });
 
+      setInitialProposals(normalizedProposals);
       setProposals(normalizedProposals);
       setCurrentIndex(0);
       setApprovals([]);
@@ -93,6 +119,71 @@ export const HitlWorkspace: React.FC<HitlWorkspaceProps> = ({
   const currentGroup = currentProposal
     ? multiCardGroups[currentProposal.proposal_id] || currentProposal.ordered_card_ids || []
     : [];
+
+  // Derive card membership map across proposals, approvals, and rejections
+  const cardMembershipMap = useMemo<Record<string, CardMembershipInfo>>(() => {
+    const map: Record<string, CardMembershipInfo> = {};
+
+    proposals.forEach((p, idx) => {
+      const group = multiCardGroups[p.proposal_id] || p.ordered_card_ids || [];
+      const isCurrent = currentProposal?.proposal_id === p.proposal_id;
+      group.forEach((cid) => {
+        map[cid] = {
+          proposalId: p.proposal_id,
+          proposalIndex: idx + 1,
+          groupSize: group.length,
+          status: group.length >= 2 ? 'grouped' : 'unpaired',
+          isCurrentGroup: isCurrent,
+        };
+      });
+    });
+
+    approvals.forEach((a) => {
+      if (a.is_rejected) return;
+      const cards = a.ordered_card_ids || a.card_ids || [];
+      cards.forEach((cid) => {
+        const existing = map[cid];
+        map[cid] = {
+          proposalId: a.proposal_id ?? existing?.proposalId ?? null,
+          proposalIndex: existing?.proposalIndex,
+          groupSize: cards.length,
+          status: 'approved',
+          isCurrentGroup: currentProposal?.proposal_id === a.proposal_id,
+        };
+      });
+    });
+
+    rejectedCardIds.forEach((cid) => {
+      const existing = map[cid];
+      map[cid] = {
+        proposalId: existing?.proposalId ?? null,
+        proposalIndex: existing?.proposalIndex,
+        groupSize: existing?.groupSize ?? 1,
+        status: 'rejected',
+        isCurrentGroup: false,
+      };
+    });
+
+    return map;
+  }, [proposals, multiCardGroups, approvals, rejectedCardIds, currentProposal]);
+
+  const remainingLikelyRejectCount = useMemo(
+    () => proposals.slice(currentIndex).filter((p) => p.recommended_action === 'LIKELY_REJECT').length,
+    [proposals, currentIndex]
+  );
+
+  const deduplicateApprovals = useCallback(
+    (prevApprovals: HitlApproval[], targetApproval: HitlApproval): HitlApproval[] => {
+      const claimed = new Set(targetApproval.ordered_card_ids);
+      const cleaned = prevApprovals
+        .filter((a) => a.proposal_id !== targetApproval.proposal_id)
+        .map((a) => stripCardsFromApproval(a, claimed))
+        .filter((a): a is HitlApproval => a !== null);
+
+      return [...cleaned, targetApproval];
+    },
+    []
+  );
 
   // 2. Fetch candidate drawer cards when drawer opened
   const fetchCandidates = useCallback(async (cardId: string) => {
@@ -142,12 +233,9 @@ export const HitlWorkspace: React.FC<HitlWorkspaceProps> = ({
       is_rejected: false,
     };
 
-    setApprovals((prev) => [
-      ...prev.filter((a) => a.proposal_id !== approval.proposal_id),
-      approval,
-    ]);
+    setApprovals((prev) => deduplicateApprovals(prev, approval));
     advanceQueue();
-  }, [currentProposal, multiCardGroups, advanceQueue]);
+  }, [currentProposal, multiCardGroups, advanceQueue, deduplicateApprovals]);
 
   const handleStandalone = useCallback(() => {
     if (!currentProposal) return;
@@ -163,12 +251,9 @@ export const HitlWorkspace: React.FC<HitlWorkspaceProps> = ({
       is_rejected: false,
     };
 
-    setApprovals((prev) => [
-      ...prev.filter((a) => a.proposal_id !== approval.proposal_id),
-      approval,
-    ]);
+    setApprovals((prev) => deduplicateApprovals(prev, approval));
     advanceQueue();
-  }, [currentProposal, multiCardGroups, advanceQueue]);
+  }, [currentProposal, multiCardGroups, advanceQueue, deduplicateApprovals]);
 
   const handleReverse = useCallback(() => {
     if (!currentProposal) return;
@@ -200,59 +285,155 @@ export const HitlWorkspace: React.FC<HitlWorkspaceProps> = ({
     advanceQueue();
   }, [currentProposal, multiCardGroups, advanceQueue]);
 
-  // Drawer actions
-  const handleSelectCandidateAsBack = useCallback((candId: string) => {
-    if (!currentProposal) return;
+  const handleBulkRejectLikelyNonRecipe = useCallback(() => {
+    const toReject = proposals
+      .slice(currentIndex)
+      .filter((p) => p.recommended_action === 'LIKELY_REJECT');
+    if (toReject.length === 0) return;
+
+    const rejectedIdsToAdd: string[] = [];
+    const rejectedProposalIds = new Set<string>();
+    toReject.forEach((p) => {
+      rejectedProposalIds.add(p.proposal_id);
+      const group = multiCardGroups[p.proposal_id] || p.ordered_card_ids || [];
+      rejectedIdsToAdd.push(...group);
+    });
+
+    setRejectedCardIds((prev) => Array.from(new Set([...prev, ...rejectedIdsToAdd])));
     setMultiCardGroups((prev) => {
-      const group = prev[currentProposal.proposal_id] || currentProposal.ordered_card_ids || [];
-      const newGroup = group.length > 0
-        ? [group[0], candId, ...group.slice(2).filter((id) => id !== candId)]
-        : [candId];
-      return {
-        ...prev,
-        [currentProposal.proposal_id]: newGroup,
-      };
+      const next = { ...prev };
+      rejectedProposalIds.forEach((pid) => {
+        delete next[pid];
+      });
+      return next;
     });
+    setProposals((prev) =>
+      prev.filter((p, idx) => idx < currentIndex || !rejectedProposalIds.has(p.proposal_id))
+    );
+    setIsDrawerOpen(false);
+  }, [proposals, currentIndex, multiCardGroups]);
 
-    setProposals((prev) => {
-      const copy = [...prev];
-      const group = copy[currentIndex].ordered_card_ids || [];
-      const newGroup = group.length > 0
-        ? [group[0], candId, ...group.slice(2).filter((id) => id !== candId)]
-        : [candId];
-      copy[currentIndex] = {
-        ...copy[currentIndex],
-        ordered_card_ids: newGroup,
-        back_card_id: candId,
-        is_standalone: false,
-      };
-      return copy;
-    });
-  }, [currentProposal, currentIndex]);
+  // Shared helper: assign candidate to current proposal and cleanly detach from any source proposal/approval/rejection
+  const reassignCandidateToCurrentProposal = useCallback(
+    (
+      candId: string,
+      buildNextGroup: (group: string[]) => string[],
+      forceNonStandalone: boolean
+    ) => {
+      if (!currentProposal) return;
+      const targetId = currentProposal.proposal_id;
 
-  const handleAttachCandidateToGroup = useCallback((candId: string) => {
-    if (!currentProposal) return;
-    setMultiCardGroups((prev) => {
-      const group = prev[currentProposal.proposal_id] || currentProposal.ordered_card_ids || [];
-      if (group.includes(candId)) return prev;
-      return {
-        ...prev,
-        [currentProposal.proposal_id]: [...group, candId],
-      };
-    });
+      // Compute how many earlier proposals become empty so currentIndex stays aligned
+      let removedBeforeCurrent = 0;
+      proposals.forEach((p, idx) => {
+        if (p.proposal_id === targetId || idx >= currentIndex) return;
+        const src = multiCardGroups[p.proposal_id] || p.ordered_card_ids || [];
+        if (src.includes(candId) && src.filter((id) => id !== candId).length === 0) {
+          removedBeforeCurrent += 1;
+        }
+      });
 
-    setProposals((prev) => {
-      const copy = [...prev];
-      const group = copy[currentIndex].ordered_card_ids || [];
-      if (!group.includes(candId)) {
-        copy[currentIndex] = {
-          ...copy[currentIndex],
-          ordered_card_ids: [...group, candId],
-        };
+      setMultiCardGroups((prev) => {
+        const next: Record<string, string[]> = {};
+        Object.entries(prev).forEach(([pid, group]) => {
+          if (pid === targetId) return;
+          const remaining = group.filter((id) => id !== candId);
+          if (remaining.length > 0) {
+            next[pid] = remaining;
+          }
+        });
+        const curGroup = prev[targetId] || currentProposal.ordered_card_ids || [];
+        next[targetId] = buildNextGroup(curGroup);
+        return next;
+      });
+
+      setProposals((prev) => {
+        const updated: CorrelationProposal[] = [];
+        prev.forEach((p) => {
+          if (p.proposal_id === targetId) {
+            const curGroup = p.ordered_card_ids || [];
+            const nextGroup = buildNextGroup(curGroup);
+            updated.push({
+              ...p,
+              ordered_card_ids: nextGroup,
+              front_card_id: nextGroup[0],
+              back_card_id: nextGroup[1] || null,
+              card_ids: p.card_ids ? nextGroup : undefined,
+              is_standalone: forceNonStandalone ? false : nextGroup.length <= 1,
+            });
+            return;
+          }
+
+          const origGroup = p.ordered_card_ids || [];
+          const hasCard =
+            origGroup.includes(candId) ||
+            p.front_card_id === candId ||
+            p.back_card_id === candId ||
+            Boolean(p.card_ids?.includes(candId));
+
+          if (!hasCard) {
+            updated.push(p);
+            return;
+          }
+
+          const remaining = origGroup.filter((id) => id !== candId);
+          if (remaining.length === 0) {
+            return;
+          }
+
+          updated.push({
+            ...p,
+            ordered_card_ids: remaining,
+            front_card_id: remaining[0],
+            back_card_id: remaining[1] || null,
+            card_ids: p.card_ids ? remaining : undefined,
+            is_standalone: remaining.length <= 1,
+          });
+        });
+        return updated;
+      });
+
+      if (removedBeforeCurrent > 0) {
+        setCurrentIndex((prevIdx) => Math.max(0, prevIdx - removedBeforeCurrent));
       }
-      return copy;
-    });
-  }, [currentProposal, currentIndex]);
+
+      const removedSet = new Set([candId]);
+      setApprovals((prev) =>
+        prev
+          .map((a) => (a.proposal_id === targetId ? a : stripCardsFromApproval(a, removedSet)))
+          .filter((a): a is HitlApproval => a !== null)
+      );
+
+      setRejectedCardIds((prev) => prev.filter((id) => id !== candId));
+    },
+    [currentProposal, currentIndex, proposals, multiCardGroups]
+  );
+
+  // Drawer actions
+  const handleSelectCandidateAsBack = useCallback(
+    (candId: string) => {
+      reassignCandidateToCurrentProposal(
+        candId,
+        (group) =>
+          group.length > 0
+            ? [group[0], candId, ...group.slice(2).filter((id) => id !== candId)]
+            : [candId],
+        true
+      );
+    },
+    [reassignCandidateToCurrentProposal]
+  );
+
+  const handleAttachCandidateToGroup = useCallback(
+    (candId: string) => {
+      reassignCandidateToCurrentProposal(
+        candId,
+        (group) => (group.includes(candId) ? group : [...group, candId]),
+        false
+      );
+    },
+    [reassignCandidateToCurrentProposal]
+  );
 
   const handleReorderGroup = useCallback((newOrder: string[]) => {
     if (!currentProposal) return;
@@ -396,6 +577,30 @@ export const HitlWorkspace: React.FC<HitlWorkspaceProps> = ({
         </div>
       )}
 
+      {/* Bulk-Reject Toolbar for Likely Non-Recipe Proposals */}
+      {!isQueueComplete && remainingLikelyRejectCount > 0 && (
+        <div
+          role="region"
+          aria-label="Likely non-recipe triage"
+          className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 bg-rose-50/80 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 rounded-xl"
+        >
+          <div className="flex items-center gap-2 text-xs text-rose-900 dark:text-rose-200">
+            <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+            <span>
+              <strong>{remainingLikelyRejectCount}</strong> likely non-recipe / blank{' '}
+              {remainingLikelyRejectCount === 1 ? 'card' : 'cards'} remaining in queue.
+            </span>
+          </div>
+          <Button
+            variant="danger"
+            size="sm"
+            onClick={handleBulkRejectLikelyNonRecipe}
+          >
+            Reject All Likely Non-Recipe ({remainingLikelyRejectCount})
+          </Button>
+        </div>
+      )}
+
       {/* Workspace View */}
       {!isQueueComplete && currentProposal ? (
         <RapidQueueCard
@@ -450,6 +655,14 @@ export const HitlWorkspace: React.FC<HitlWorkspaceProps> = ({
               variant="secondary"
               size="md"
               onClick={() => {
+                if (initialProposals.length > 0) {
+                  setProposals(initialProposals);
+                  const restoredGroups: Record<string, string[]> = {};
+                  initialProposals.forEach((p) => {
+                    restoredGroups[p.proposal_id] = p.ordered_card_ids;
+                  });
+                  setMultiCardGroups(restoredGroups);
+                }
                 setCurrentIndex(0);
                 setApprovals([]);
                 setRejectedCardIds([]);
@@ -477,9 +690,17 @@ export const HitlWorkspace: React.FC<HitlWorkspaceProps> = ({
           onClose={() => setIsDrawerOpen(false)}
           frontCardId={currentGroup[0] || currentProposal.ordered_card_ids?.[0] || ''}
           selectedCardId={currentGroup[0] || currentProposal.ordered_card_ids?.[0] || ''}
+          anchorImageUrl={
+            (currentGroup[0] || currentProposal.ordered_card_ids?.[0])
+              ? api.getCardImageUrl(currentGroup[0] || currentProposal.ordered_card_ids?.[0] || '', sessionId)
+              : null
+          }
+          sessionId={sessionId}
+          currentProposalId={currentProposal.proposal_id}
           candidates={candidates}
           currentBackCardId={currentGroup[1] || null}
           groupedCardIds={currentGroup}
+          cardMembershipMap={cardMembershipMap}
           onSelectCandidateAsBack={handleSelectCandidateAsBack}
           onAttachCandidateToGroup={handleAttachCandidateToGroup}
           isLoading={loadingCandidates}
@@ -507,10 +728,7 @@ export const HitlWorkspace: React.FC<HitlWorkspaceProps> = ({
               is_standalone: orderedIds.length === 1 || currentProposal.is_standalone,
               is_rejected: false,
             };
-            setApprovals((prev) => [
-              ...prev.filter((a) => a.proposal_id !== approval.proposal_id),
-              approval,
-            ]);
+            setApprovals((prev) => deduplicateApprovals(prev, approval));
             setIsInspectionModalOpen(false);
             advanceQueue();
           }}
