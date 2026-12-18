@@ -9,6 +9,7 @@ from recipeboxer.correlation.engine import (
 )
 from recipeboxer.correlation.optimizer import PairingOptimizer, path_cover
 from recipeboxer.correlation.semantic import GeminiSemanticVerifier, SetVerifier
+from recipeboxer.models.pipeline import ScanOrderMode
 
 __all__ = [
     "FeatureToggles",
@@ -18,6 +19,7 @@ __all__ = [
     "GroupingResult",
     "ImageProvider",
     "PairingOptimizer",
+    "ScanOrderMode",
     "SetVerifier",
     "path_cover",
 ]

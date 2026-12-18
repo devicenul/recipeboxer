@@ -40,6 +40,14 @@ class IngestionMode(str, Enum):
     SLOW_BATCH = "slow_batch"
 
 
+class ScanOrderMode(str, Enum):
+    """Expected physical scan ordering of cards in a batch."""
+    UNORDERED = "unordered"
+    SEQUENTIAL = "sequential"
+    SPLIT_STACK = "split_stack"
+    SPLIT_STACK_REVERSED = "split_stack_reversed"
+
+
 class ProgressMetrics(BaseModel):
     """Granular counter metrics for pipeline stages."""
     total_scans: int = Field(default=0, ge=0)
@@ -126,6 +134,10 @@ class PipelineStartRequest(BaseModel):
     extraction_model: Optional[str] = Field(default=None)
     thinking_mode: Optional[bool] = Field(default=None)
     thinking_budget_tokens: Optional[int] = Field(default=None)
+    scan_order_mode: ScanOrderMode = Field(
+        default=ScanOrderMode.UNORDERED,
+        description="Expected physical scan ordering of cards in the batch",
+    )
     auto_approve: bool = Field(default=False, description="Auto-approve correlation proposals for headless/test runs")
 
     def model_post_init(self, __context: Any) -> None:
