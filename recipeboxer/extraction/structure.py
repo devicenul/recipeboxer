@@ -198,11 +198,30 @@ def _postprocess_recipe(
     return recipe
 
 
+def _is_transcript_clean(transcript: Transcript) -> bool:
+    """True when all transcript faces have non-empty text, zero [illegible] spans, and high confidence."""
+    if not transcript or not transcript.faces:
+        return False
+    for face in transcript.faces:
+        text = face.text or ""
+        if not text.strip():
+            return False
+        if face.illegible_spans:
+            return False
+        if "[illegible" in text.lower():
+            return False
+        if face.confidence is not None and face.confidence < 0.85:
+            return False
+    return True
+
+
 async def structure(
     transcript: Transcript,
     faces: list[PreparedFace],
     llm_client: LLMClient,
     settings: Settings,
+    *,
+    attach_images: Optional[bool] = None,
 ) -> Recipe:
     """Structures recipe transcript and card faces into Recipe Schema v2.
 
@@ -211,6 +230,9 @@ async def structure(
         faces: Ordered list of PreparedFace instances.
         llm_client: Production or test LLMClient instance.
         settings: Application Settings.
+        attach_images: Explicit override for attaching face images. When None (default),
+            omits redundant image re-attachment when the transcript is clean (no [illegible]
+            spans and confidence >= 0.85) and quality_profile != "best".
 
     Returns:
         Structured Recipe v2 model with section continuity, verbatim original_text,
@@ -248,6 +270,12 @@ async def structure(
     profile_params = settings.profile_params()
     max_output_tokens = profile_params.get("max_output_tokens", 8192)
 
+    if attach_images is not None:
+        should_attach_images = bool(attach_images)
+    else:
+        is_best_profile = (settings.quality_profile or "").lower() == "best"
+        should_attach_images = is_best_profile or not _is_transcript_clean(transcript)
+
     parts: List[Union[TextPart, ImagePart]] = [
         TextPart(
             text=(
@@ -260,14 +288,15 @@ async def structure(
         )
     ]
 
-    for face in faces:
-        parts.append(
-            ImagePart(
-                data=face.data,
-                mime_type=face.mime_type,
-                label=face.label,
+    if should_attach_images:
+        for face in faces:
+            parts.append(
+                ImagePart(
+                    data=face.data,
+                    mime_type=face.mime_type,
+                    label=face.label,
+                )
             )
-        )
 
     # 3. Formulate request
     request = LLMRequest(
@@ -283,6 +312,7 @@ async def structure(
             "n_faces": len(faces),
             "transcript_model": transcript.model,
             "transcript_prompt_id": transcript.prompt_id,
+            "images_attached": should_attach_images,
         },
     )
 

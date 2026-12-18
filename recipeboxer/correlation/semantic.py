@@ -126,7 +126,12 @@ class SetVerificationResponse(BaseModel):
     )
 
 
-def _format_fingerprint_text(label: str, fp: VisualFingerprint) -> str:
+def _format_fingerprint_text(
+    label: str,
+    fp: VisualFingerprint,
+    *,
+    include_full_transcript: bool = False,
+) -> str:
     """Formats textual and structural fingerprint fields using only opaque neutral labels."""
     lines = [f"{label}:"]
     if fp.visible_title:
@@ -155,7 +160,53 @@ def _format_fingerprint_text(label: str, fp: VisualFingerprint) -> str:
         lines.append(f"  - Has directions: {fp.has_directions}")
     if fp.script_descriptor:
         lines.append(f"  - Script / typography: {fp.script_descriptor}")
+
+    if include_full_transcript:
+        role_val = getattr(fp.role, "value", fp.role) if fp.role is not None else None
+        if role_val:
+            lines.append(f"  - Role: {role_val}")
+        if fp.boundary_text is not None:
+            lines.append(
+                f"  - Boundary cutoff flags: cut_off_mid_sentence={fp.boundary_text.is_cut_off_mid_sentence}, "
+                f"has_continuation_symbol={fp.boundary_text.has_continuation_symbol}"
+            )
+        if fp.paper_color is not None:
+            lines.append(
+                f"  - Paper CIELAB: tone={fp.paper_color.tone_name}, "
+                f"lab=({fp.paper_color.lab_l:.1f}, {fp.paper_color.lab_a:.1f}, {fp.paper_color.lab_b:.1f})"
+            )
+        if fp.ruling is not None:
+            r_type = getattr(fp.ruling.ruling_type, "value", fp.ruling.ruling_type)
+            lines.append(f"  - Paper ruling: has_ruling={fp.ruling.has_ruling}, type={r_type}")
+        full_transcript = getattr(fp, "full_transcript", None)
+        if full_transcript:
+            lines.append(f"  - Full verbatim transcript:\n{full_transcript}")
+        margin_notes = getattr(fp, "margin_notes", None)
+        if margin_notes:
+            lines.append(f"  - Margin notes: {' | '.join(margin_notes)}")
+
     return "\n".join(lines)
+
+
+def _can_use_text_first(fps: Sequence[VisualFingerprint]) -> bool:
+    """True when every card face has a clean upfront transcript eligible for text-only SetVerifier."""
+    if not fps:
+        return False
+    for fp in fps:
+        ft = getattr(fp, "full_transcript", None)
+        if not isinstance(ft, str) or not ft.strip():
+            return False
+        if getattr(fp, "illegible_spans", None):
+            return False
+        ocr_conf = getattr(fp, "ocr_confidence", None)
+        if ocr_conf is not None and ocr_conf < 0.85:
+            return False
+    return True
+
+
+def _is_ambiguous_confidence(confidence: Optional[float]) -> bool:
+    """True when text-only confidence lands in the ambiguous band [0.35, 0.75]."""
+    return confidence is not None and 0.35 <= confidence <= 0.75
 
 
 def _extract_all_fingerprint_text(fps: Sequence[VisualFingerprint]) -> Tuple[str, bool]:
@@ -181,6 +232,13 @@ def _extract_all_fingerprint_text(fps: Sequence[VisualFingerprint]) -> Tuple[str
                 texts.append(fp.boundary_text.first_line)
             if fp.boundary_text.last_line:
                 texts.append(fp.boundary_text.last_line)
+        full_transcript = getattr(fp, "full_transcript", None)
+        if full_transcript and str(full_transcript).strip():
+            texts.append(str(full_transcript))
+            fp_has_full = True
+        margin_notes = getattr(fp, "margin_notes", None)
+        if margin_notes and isinstance(margin_notes, list):
+            texts.extend(str(n) for n in margin_notes if n)
         ocr_lines = getattr(fp, "ocr_lines", None)
         if ocr_lines and isinstance(ocr_lines, list):
             texts.extend(str(l) for l in ocr_lines)
@@ -306,6 +364,7 @@ class SetVerifier:
         llm_client: Optional[LLMClient] = None,
         settings: Optional[Settings] = None,
         cache: Optional[Any] = None,
+        use_text_first: bool = True,
     ) -> None:
         self.settings = settings or get_settings()
         self.llm_client = llm_client
@@ -313,6 +372,7 @@ class SetVerifier:
         self.prompt_record: PromptRecord = get_prompt(SET_VERIFY_PROMPT_ID)
         self.ext_prompt_record: PromptRecord = get_prompt(SET_VERIFY_EXT_PROMPT_ID)
         self._cache = cache if cache is not None else {}
+        self.use_text_first = use_text_first
 
     def _cache_get(self, key: str) -> Optional[SetVerification]:
         if isinstance(self._cache, dict):
@@ -329,18 +389,220 @@ class SetVerifier:
         elif hasattr(self._cache, "__setitem__"):
             self._cache[key] = value
 
+    async def _execute_verify_call(
+        self,
+        anchor: VisualFingerprint,
+        candidates: List[VisualFingerprint],
+        shuffled_candidates: List[VisualFingerprint],
+        label_to_card_id: Dict[str, str],
+        images: Optional[ImageProvider],
+        prec: PromptRecord,
+        is_ext_anchor: bool,
+        *,
+        include_images: bool,
+        include_full_transcript: bool,
+        mode_label: str,
+    ) -> SetVerification:
+        """Executes a single SetVerifier LLM call (either text-only or multimodal) and validates quotes."""
+        parts: List[Union[TextPart, ImagePart]] = []
+
+        if include_images:
+            intro_prefix = (
+                "Evaluate whether any candidate cards continue the recipe text on the Anchor face (the Anchor "
+                "may be a back side or a later card; its continuation may be the front of the next card).\n\n"
+                if is_ext_anchor
+                else "Evaluate whether any candidate cards continue the recipe started on the Anchor card.\n\n"
+            )
+        else:
+            intro_prefix = (
+                "Evaluate whether any candidate cards continue the recipe text on the Anchor face (the Anchor "
+                "may be a back side or a later card; its continuation may be the front of the next card) "
+                "based on their complete verbatim transcripts and physical/visual descriptors.\n\n"
+                if is_ext_anchor
+                else "Evaluate whether any candidate cards continue the recipe started on the Anchor card "
+                "based on their complete verbatim transcripts and physical/visual descriptors.\n\n"
+            )
+
+        anchor_intro = intro_prefix + _format_fingerprint_text(
+            "Anchor", anchor, include_full_transcript=include_full_transcript
+        )
+        parts.append(TextPart(text=anchor_intro))
+
+        if include_images:
+            anchor_bytes = _fetch_image_bytes(images, anchor)
+            if anchor_bytes:
+                parts.append(ImagePart(data=anchor_bytes, label="Anchor"))
+
+        for i, cand in enumerate(shuffled_candidates):
+            cand_lbl = f"Candidate {i + 1}"
+            cand_text = _format_fingerprint_text(
+                cand_lbl, cand, include_full_transcript=include_full_transcript
+            )
+            parts.append(TextPart(text=cand_text))
+            if include_images:
+                cand_bytes = _fetch_image_bytes(images, cand)
+                if cand_bytes:
+                    parts.append(ImagePart(data=cand_bytes, label=cand_lbl))
+
+        req = LLMRequest(
+            stage=LLMStage.SET_VERIFY,
+            model=self.model_name,
+            system_instruction=prec.text,
+            parts=parts,
+            response_model=SetVerificationResponse,
+            temperature=0.1,
+            metadata={
+                "anchor_card_id": anchor.card_id,
+                "k": len(candidates),
+                "mode": mode_label,
+            },
+        )
+
+        try:
+            resp = await self.llm_client.generate(req)  # type: ignore[union-attr]
+        except BudgetExceeded:
+            raise
+        except SemanticVerificationUnavailable:
+            raise
+        except StageUnavailableError as exc:
+            raise SemanticVerificationUnavailable(
+                f"Semantic verification stage unavailable: {exc}",
+                reason=exc.reason,
+                card_ids=[anchor.card_id] + [c.card_id for c in candidates],
+                retryable=exc.retryable,
+                details=exc.details,
+            ) from exc
+        except Exception as exc:
+            raise SemanticVerificationUnavailable(
+                f"LLMClient generate failed during set verification: {exc}",
+                reason=FailureReason.MODEL_UNAVAILABLE,
+                card_ids=[anchor.card_id] + [c.card_id for c in candidates],
+            ) from exc
+
+        # Parse structured output
+        parsed: Optional[SetVerificationResponse] = None
+        if resp.parsed is not None:
+            if isinstance(resp.parsed, SetVerificationResponse):
+                parsed = resp.parsed
+            elif isinstance(resp.parsed, SetVerification):
+                return resp.parsed
+            elif isinstance(resp.parsed, CorrelationProposal):
+                prop = resp.parsed
+                cand_ids = {c.card_id for c in candidates}
+                c_list = (
+                    [cid for cid in prop.ordered_card_ids if cid != anchor.card_id and cid in cand_ids]
+                    if prop.recommended_action in ("PAIR", "SEQUENCE")
+                    else []
+                )
+                r_list = [c.card_id for c in candidates if c.card_id not in c_list]
+                return SetVerification(
+                    anchor=anchor.card_id,
+                    continuations=c_list,
+                    rejected=r_list,
+                    evidence_quotes=[prop.continuity_explanation] if prop.continuity_explanation else [],
+                    confidence=prop.confidence,
+                    flags=[],
+                    model=self.model_name,
+                    prompt_id=prec.id,
+                    prompt_version=prec.version,
+                )
+            elif hasattr(resp.parsed, "model_dump"):
+                parsed = SetVerificationResponse.model_validate(resp.parsed.model_dump())
+            elif isinstance(resp.parsed, dict):
+                parsed = SetVerificationResponse.model_validate(resp.parsed)
+
+        if parsed is None and resp.raw_text:
+            try:
+                cleaned_json = _extract_json_text(resp.raw_text)
+                data = json.loads(cleaned_json)
+                parsed = SetVerificationResponse.model_validate(data)
+            except Exception as exc:
+                raise SemanticVerificationUnavailable(
+                    f"Failed to parse LLM response into SetVerificationResponse: {exc}",
+                    reason=FailureReason.SCHEMA_VALIDATION,
+                    card_ids=[anchor.card_id] + [c.card_id for c in candidates],
+                ) from exc
+
+        if parsed is None:
+            raise SemanticVerificationUnavailable(
+                "LLM returned empty or null response for set verification",
+                reason=FailureReason.INVALID_RESPONSE,
+                card_ids=[anchor.card_id] + [c.card_id for c in candidates],
+            )
+
+        # Map candidate labels back to original card_ids
+        continuations_out: List[str] = []
+        for candidate_lbl in parsed.continuations:
+            cl = str(candidate_lbl).strip()
+            if not cl or cl.lower() in ("none", "null", "no", "n/a", "[]"):
+                continue
+
+            matched_id = label_to_card_id.get(cl)
+            if not matched_id:
+                norm_cl = re.sub(r"\s+", "", cl.lower())
+                for l_key, c_id in label_to_card_id.items():
+                    if norm_cl == re.sub(r"\s+", "", l_key.lower()):
+                        matched_id = c_id
+                        break
+            if matched_id and matched_id not in continuations_out:
+                continuations_out.append(matched_id)
+
+        rejected_out: List[str] = [c.card_id for c in candidates if c.card_id not in continuations_out]
+
+        # Quote validation against provided fingerprint text / OCR
+        all_fps = [anchor] + candidates
+        quotes_in = list(parsed.evidence_quotes)
+        verified_quotes, unverified_quotes, unchecked_quotes = _validate_evidence_quotes(quotes_in, all_fps)
+
+        flags: List[str] = []
+        eff_confidence = parsed.confidence
+
+        if unverified_quotes:
+            for uq in unverified_quotes:
+                flags.append(f"UNVERIFIED_QUOTE: {uq}")
+                logger.warning("SetVerifier: cited quote %r conflicts with available card text/OCR", uq)
+            if eff_confidence is not None:
+                eff_confidence = round(max(0.0, eff_confidence * 0.5), 4)
+
+        if unchecked_quotes:
+            for uq in unchecked_quotes:
+                flags.append(f"UNCHECKED_QUOTE: {uq}")
+                logger.info("SetVerifier: cited quote %r is unchecked due to partial fingerprint text", uq)
+
+        return SetVerification(
+            anchor=anchor.card_id,
+            continuations=continuations_out,
+            rejected=rejected_out,
+            evidence_quotes=quotes_in,
+            confidence=eff_confidence,
+            flags=flags,
+            verified_quotes=verified_quotes,
+            unverified_quotes=unverified_quotes,
+            unchecked_quotes=unchecked_quotes,
+            model=self.model_name,
+            prompt_id=prec.id,
+            prompt_version=prec.version,
+        )
+
     async def verify(
         self,
         anchor: VisualFingerprint,
         candidates: List[VisualFingerprint],
         images: Optional[ImageProvider] = None,
+        *,
+        use_text_first: Optional[bool] = None,
     ) -> SetVerification:
-        """Verifies candidate continuation cards against an anchor card in a single LLM call.
+        """Verifies candidate continuation cards against an anchor card.
+
+        Uses two-tier text-first verification when eligible (all cards have clean full_transcript
+        and use_text_first=True), escalating to multimodal when confidence is in [0.35, 0.75].
+        Falls through directly to multimodal verification when any card lacks full_transcript.
 
         Args:
             anchor: VisualFingerprint of the anchor card (front of recipe).
             candidates: List of k candidate VisualFingerprints.
             images: ImageProvider protocol providing raw image bytes by card_id.
+            use_text_first: Optional override for two-tier text-first verification.
 
         Returns:
             SetVerification domain model with verified continuations, rejections, evidence quotes, and confidence.
@@ -400,182 +662,54 @@ class SetVerifier:
         rng.shuffle(shuffled_candidates)
 
         label_to_card_id: Dict[str, str] = {}
-        card_id_to_label: Dict[str, str] = {}
         for i, cand in enumerate(shuffled_candidates):
-            lbl = f"Candidate {i + 1}"
-            label_to_card_id[lbl] = cand.card_id
-            card_id_to_label[cand.card_id] = lbl
+            label_to_card_id[f"Candidate {i + 1}"] = cand.card_id
 
-        # Assemble multimodal request parts strictly using neutral labels
-        parts: List[Union[TextPart, ImagePart]] = []
-
-        anchor_intro = (
-            (
-                "Evaluate whether any candidate cards continue the recipe text on the Anchor face (the Anchor "
-                "may be a back side or a later card; its continuation may be the front of the next card).\n\n"
-                if is_ext_anchor
-                else "Evaluate whether any candidate cards continue the recipe started on the Anchor card.\n\n"
+        eff_text_first = self.use_text_first if use_text_first is None else use_text_first
+        if eff_text_first and _can_use_text_first([anchor] + candidates):
+            text_result = await self._execute_verify_call(
+                anchor=anchor,
+                candidates=candidates,
+                shuffled_candidates=shuffled_candidates,
+                label_to_card_id=label_to_card_id,
+                images=images,
+                prec=prec,
+                is_ext_anchor=is_ext_anchor,
+                include_images=False,
+                include_full_transcript=True,
+                mode_label="text_only",
             )
-            + _format_fingerprint_text("Anchor", anchor)
-        )
-        parts.append(TextPart(text=anchor_intro))
-
-        anchor_bytes = _fetch_image_bytes(images, anchor)
-        if anchor_bytes:
-            parts.append(ImagePart(data=anchor_bytes, label="Anchor"))
-
-        for i, cand in enumerate(shuffled_candidates):
-            cand_lbl = f"Candidate {i + 1}"
-            cand_text = _format_fingerprint_text(cand_lbl, cand)
-            parts.append(TextPart(text=cand_text))
-            cand_bytes = _fetch_image_bytes(images, cand)
-            if cand_bytes:
-                parts.append(ImagePart(data=cand_bytes, label=cand_lbl))
-
-        req = LLMRequest(
-            stage=LLMStage.SET_VERIFY,
-            model=self.model_name,
-            system_instruction=prec.text,
-            parts=parts,
-            response_model=SetVerificationResponse,
-            temperature=0.1,
-            metadata={"anchor_card_id": anchor.card_id, "k": len(candidates)},
-        )
-
-        try:
-            resp = await self.llm_client.generate(req)
-        except BudgetExceeded:
-            raise
-        except SemanticVerificationUnavailable:
-            raise
-        except StageUnavailableError as exc:
-            raise SemanticVerificationUnavailable(
-                f"Semantic verification stage unavailable: {exc}",
-                reason=exc.reason,
-                card_ids=[anchor.card_id] + [c.card_id for c in candidates],
-                retryable=exc.retryable,
-                details=exc.details,
-            ) from exc
-        except Exception as exc:
-            raise SemanticVerificationUnavailable(
-                f"LLMClient generate failed during set verification: {exc}",
-                reason=FailureReason.MODEL_UNAVAILABLE,
-                card_ids=[anchor.card_id] + [c.card_id for c in candidates],
-            ) from exc
-
-        # Parse structured output
-        parsed: Optional[SetVerificationResponse] = None
-        if resp.parsed is not None:
-            if isinstance(resp.parsed, SetVerificationResponse):
-                parsed = resp.parsed
-            elif isinstance(resp.parsed, SetVerification):
-                self._cache_set(cache_key, resp.parsed)
-                return resp.parsed
-            elif isinstance(resp.parsed, CorrelationProposal):
-                prop = resp.parsed
-                cand_ids = {c.card_id for c in candidates}
-                c_list = (
-                    [cid for cid in prop.ordered_card_ids if cid != anchor.card_id and cid in cand_ids]
-                    if prop.recommended_action in ("PAIR", "SEQUENCE")
-                    else []
+            if _is_ambiguous_confidence(text_result.confidence):
+                mm_result = await self._execute_verify_call(
+                    anchor=anchor,
+                    candidates=candidates,
+                    shuffled_candidates=shuffled_candidates,
+                    label_to_card_id=label_to_card_id,
+                    images=images,
+                    prec=prec,
+                    is_ext_anchor=is_ext_anchor,
+                    include_images=True,
+                    include_full_transcript=True,
+                    mode_label="multimodal_escalated",
                 )
-                r_list = [c.card_id for c in candidates if c.card_id not in c_list]
-                res = SetVerification(
-                    anchor=anchor.card_id,
-                    continuations=c_list,
-                    rejected=r_list,
-                    evidence_quotes=[prop.continuity_explanation] if prop.continuity_explanation else [],
-                    confidence=prop.confidence,
-                    flags=[],
-                    model=self.model_name,
-                    prompt_id=prec.id,
-                    prompt_version=prec.version,
-                )
-                self._cache_set(cache_key, res)
-                return res
-            elif hasattr(resp.parsed, "model_dump"):
-                parsed = SetVerificationResponse.model_validate(resp.parsed.model_dump())
-            elif isinstance(resp.parsed, dict):
-                parsed = SetVerificationResponse.model_validate(resp.parsed)
+                self._cache_set(cache_key, mm_result)
+                return mm_result
 
-        if parsed is None and resp.raw_text:
-            try:
-                cleaned_json = _extract_json_text(resp.raw_text)
-                data = json.loads(cleaned_json)
-                parsed = SetVerificationResponse.model_validate(data)
-            except Exception as exc:
-                raise SemanticVerificationUnavailable(
-                    f"Failed to parse LLM response into SetVerificationResponse: {exc}",
-                    reason=FailureReason.SCHEMA_VALIDATION,
-                    card_ids=[anchor.card_id] + [c.card_id for c in candidates],
-                ) from exc
+            self._cache_set(cache_key, text_result)
+            return text_result
 
-        if parsed is None:
-            raise SemanticVerificationUnavailable(
-                "LLM returned empty or null response for set verification",
-                reason=FailureReason.INVALID_RESPONSE,
-                card_ids=[anchor.card_id] + [c.card_id for c in candidates],
-            )
-
-        # Map candidate labels back to original card_ids
-        continuations_out: List[str] = []
-        for candidate_lbl in parsed.continuations:
-            cl = str(candidate_lbl).strip()
-            if not cl or cl.lower() in ("none", "null", "no", "n/a", "[]"):
-                continue
-
-            matched_id = label_to_card_id.get(cl)
-            if not matched_id:
-                # Normalization check
-                norm_cl = re.sub(r"\s+", "", cl.lower())
-                for l_key, c_id in label_to_card_id.items():
-                    if norm_cl == re.sub(r"\s+", "", l_key.lower()):
-                        matched_id = c_id
-                        break
-            if matched_id and matched_id not in continuations_out:
-                continuations_out.append(matched_id)
-
-        # All candidate cards not continuing the anchor are rejected
-        rejected_out: List[str] = [c.card_id for c in candidates if c.card_id not in continuations_out]
-
-        # Quote validation against provided fingerprint text / OCR
-        all_fps = [anchor] + candidates
-        quotes_in = list(parsed.evidence_quotes)
-        verified_quotes, unverified_quotes, unchecked_quotes = _validate_evidence_quotes(quotes_in, all_fps)
-
-        flags: List[str] = []
-        eff_confidence = parsed.confidence
-
-        if unverified_quotes:
-            for uq in unverified_quotes:
-                flags.append(f"UNVERIFIED_QUOTE: {uq}")
-                logger.warning("SetVerifier: cited quote %r conflicts with available card text/OCR", uq)
-            # Lower confidence by 50% when hallucinated quotes conflict with available text
-            # (RT3-FIX: a missing model confidence stays None -- never replaced by a constant)
-            if eff_confidence is not None:
-                eff_confidence = round(max(0.0, eff_confidence * 0.5), 4)
-
-        if unchecked_quotes:
-            for uq in unchecked_quotes:
-                flags.append(f"UNCHECKED_QUOTE: {uq}")
-                logger.info("SetVerifier: cited quote %r is unchecked due to partial fingerprint text", uq)
-            # UNCHECKED quotes are recorded neutrally without confidence penalty
-
-        result = SetVerification(
-            anchor=anchor.card_id,
-            continuations=continuations_out,
-            rejected=rejected_out,
-            evidence_quotes=quotes_in,
-            confidence=eff_confidence,
-            flags=flags,
-            verified_quotes=verified_quotes,
-            unverified_quotes=unverified_quotes,
-            unchecked_quotes=unchecked_quotes,
-            model=self.model_name,
-            prompt_id=prec.id,
-            prompt_version=prec.version,
+        result = await self._execute_verify_call(
+            anchor=anchor,
+            candidates=candidates,
+            shuffled_candidates=shuffled_candidates,
+            label_to_card_id=label_to_card_id,
+            images=images,
+            prec=prec,
+            is_ext_anchor=is_ext_anchor,
+            include_images=True,
+            include_full_transcript=False,
+            mode_label="multimodal",
         )
-
         self._cache_set(cache_key, result)
         return result
 

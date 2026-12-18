@@ -31,6 +31,7 @@ from recipeboxer.correlation.screening import top_k_candidates
 from recipeboxer.correlation.semantic import GeminiSemanticVerifier, SetVerifier
 from recipeboxer.exporter.plan_to_eat import PlanToEatExporter
 from recipeboxer.extraction.extractor import RecipeExtractor
+from recipeboxer.extraction.pipeline import ExtractionPipeline
 from recipeboxer.ingestion.runner import (
     IngestionConfig,
     IngestionMode,
@@ -1356,15 +1357,64 @@ class RecipeBoxerAgent:
                         model_name=session.settings.get_stage_model(LLMStage.STRUCTURE),
                         settings=session.settings,
                     )
-                if hasattr(extractor, "extract_cards"):
-                    recipe = await extractor.extract_cards(ordered_fps)
-                elif hasattr(extractor, "extract"):
-                    recipe = await extractor.extract(ordered_fps)
-                elif hasattr(extractor, "extract_recipe"):
-                    try:
-                        recipe = await extractor.extract_recipe(primary_front, primary_back)
-                    except Exception:
-                        recipe = await extractor.extract_recipe(ordered_fps)
+
+                used_pipeline_reuse = False
+                if type(extractor) is RecipeExtractor and ordered_fps:
+                    effective_client = getattr(extractor, "llm_client", None) or eff_client
+                    if effective_client is None and is_usable_gemini_key(getattr(extractor, "api_key", None)):
+                        from recipeboxer.ai.client import create_llm_client
+                        effective_client = create_llm_client(
+                            session.settings,
+                            api_key=getattr(extractor, "api_key", None),
+                        )
+                    face_paths = [
+                        Path(fp.image_path)
+                        for fp in ordered_fps
+                        if getattr(fp, "image_path", None)
+                    ]
+                    if (
+                        isinstance(effective_client, LLMClient)
+                        and len(face_paths) == len(ordered_fps)
+                        and all(p.exists() and p.is_file() for p in face_paths)
+                    ):
+                        precomputed_fps = dict(getattr(session, "fingerprints", None) or {})
+                        for fp in ordered_fps:
+                            if getattr(fp, "card_id", None):
+                                precomputed_fps[fp.card_id] = fp
+                        modality_hint = next(
+                            (fp.script_descriptor for fp in ordered_fps if getattr(fp, "script_descriptor", None)),
+                            None,
+                        )
+                        ordered_card_ids = [fp.card_id for fp in ordered_fps if getattr(fp, "card_id", None)]
+                        eff_settings = getattr(extractor, "settings", None) or session.settings
+                        pipeline = ExtractionPipeline(llm_client=effective_client, settings=eff_settings)
+                        try:
+                            ext_result = await pipeline.run(
+                                face_paths,
+                                modality_hint=modality_hint,
+                                precomputed_fingerprints=precomputed_fps,
+                            )
+                        except StageUnavailableError as exc:
+                            if not exc.card_ids and ordered_card_ids:
+                                exc.card_ids = ordered_card_ids
+                            raise
+                        recipe = ext_result.recipe
+                        if ordered_card_ids and not recipe.card_ids:
+                            recipe.card_ids = ordered_card_ids
+                        if recipe.card_ids and not recipe.image_urls:
+                            recipe.image_urls = [f"/api/cards/{cid}/image" for cid in recipe.card_ids]
+                        used_pipeline_reuse = True
+
+                if not used_pipeline_reuse:
+                    if hasattr(extractor, "extract_cards"):
+                        recipe = await extractor.extract_cards(ordered_fps)
+                    elif hasattr(extractor, "extract"):
+                        recipe = await extractor.extract(ordered_fps)
+                    elif hasattr(extractor, "extract_recipe"):
+                        try:
+                            recipe = await extractor.extract_recipe(primary_front, primary_back)
+                        except Exception:
+                            recipe = await extractor.extract_recipe(ordered_fps)
 
         if recipe is not None and not isinstance(recipe, RecipeSchema) and hasattr(recipe, "model_dump"):
             return RecipeSchema.model_validate(recipe.model_dump())
