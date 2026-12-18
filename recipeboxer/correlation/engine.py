@@ -494,6 +494,27 @@ class GroupingEngine:
                     logger.warning(f"SetVerifier failed for anchor card {anchor_id}: {exc}")
                     return anchor_id, None
 
+        async def _run_verify_jobs(
+            verify_jobs: List[Tuple[str, VisualFingerprint, List[VisualFingerprint]]],
+        ) -> List[Tuple[str, Optional[SetVerification]]]:
+            if not verify_jobs:
+                return []
+            verifier_client = (
+                getattr(verifier, "llm_client", None)
+                or getattr(verifier, "client", None)
+                or llm_client
+            )
+            if getattr(verifier_client, "use_batch_api", False) is True and hasattr(verifier, "verify_batch"):
+                try:
+                    batch_vers = await verifier.verify_batch(verify_jobs, images=images)
+                    return [(job[0], ver) for job, ver in zip(verify_jobs, batch_vers)]
+                except BudgetExceeded:
+                    raise
+                except Exception as exc:
+                    logger.warning(f"SetVerifier batch verification failed: {exc}")
+                    return [(job[0], None) for job in verify_jobs]
+            return list(await asyncio.gather(*(_verify_one(j) for j in verify_jobs)))
+
         if can_verify:
             verifier = self.set_verifier or SetVerifier(llm_client=llm_client, settings=eff_settings)
             jobs: List[Tuple[str, VisualFingerprint, List[VisualFingerprint]]] = []
@@ -525,7 +546,7 @@ class GroupingEngine:
                 if any((c.card_id, anchor_id) not in offered for c in cand_fps):
                     jobs.append((anchor_id, anchor_fp, cand_fps))
 
-            results = await asyncio.gather(*(_verify_one(j) for j in jobs))
+            results = await _run_verify_jobs(jobs)
             for anchor_id, ver in results:  # deterministic order (job order)
                 if ver is None:
                     continue
@@ -539,7 +560,7 @@ class GroupingEngine:
             if use_ranked and screening is not None and self.RESCUE_MAX_FRAC > 0 and verifier_ok and not strict_mode:
                 rescue_jobs = self._rescue_jobs(fps, fp_map, screening, verifications)
                 if rescue_jobs:
-                    r_results = await asyncio.gather(*(_verify_one(j) for j in rescue_jobs))
+                    r_results = await _run_verify_jobs(rescue_jobs)
                     for anchor_id, ver in r_results:
                         if ver is None:
                             continue

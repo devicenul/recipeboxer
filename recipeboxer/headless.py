@@ -136,6 +136,10 @@ class _LedgerRecordingClient(LLMClient):
     def requests(self) -> Any:
         return getattr(self._inner, "requests", [])
 
+    @property
+    def use_batch_api(self) -> bool:
+        return getattr(self._inner, "use_batch_api", False) is True
+
     async def generate(self, request: LLMRequest) -> LLMResponse[Any]:
         # Enforce budget guard before call
         guard = getattr(self._ledger, "guard", None)
@@ -153,6 +157,42 @@ class _LedgerRecordingClient(LLMClient):
                 attempts=resp.attempts,
             )
         return resp
+
+    async def generate_batch(
+        self,
+        requests: Sequence[LLMRequest],
+        *,
+        max_concurrency: Optional[int] = None,
+        **kwargs: Any,
+    ) -> List[LLMResponse[Any]]:
+        if not self.use_batch_api:
+            return await super().generate_batch(requests, max_concurrency=max_concurrency)
+
+        guard = getattr(self._ledger, "guard", None)
+        if guard is not None and hasattr(guard, "check_before_batch"):
+            from recipeboxer.ai.cost import estimate_batch_cost
+
+            prices = getattr(self._ledger, "prices", None)
+            est_usd = estimate_batch_cost(requests, prices) if prices is not None else 0.0
+            guard.check_before_batch(
+                self._ledger,
+                est_usd=est_usd,
+                models=[r.model for r in requests],
+                n_requests=len(requests),
+            )
+
+        resps = await self._inner.generate_batch(requests, max_concurrency=max_concurrency, **kwargs)
+        if self._ledger is not None and hasattr(self._ledger, "record"):
+            for req, resp in zip(requests, resps):
+                self._ledger.record(
+                    stage=req.stage,
+                    model=resp.model or req.model,
+                    usage=resp.usage,
+                    latency_ms=resp.latency_ms,
+                    attempts=resp.attempts,
+                    is_batch=True,
+                )
+        return resps
 
 
 

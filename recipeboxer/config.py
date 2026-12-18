@@ -86,7 +86,7 @@ PROFILE_PARAMS: Dict[str, Dict[str, Any]] = {
 
 
 DEFAULT_STAGE_TIMEOUTS: Dict[str, float] = {
-    "FINGERPRINT": 30.0,
+    "FINGERPRINT": 60.0,
     "SET_VERIFY": 60.0,
     "TRANSCRIBE": 120.0,
     "STRUCTURE": 90.0,

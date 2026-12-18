@@ -99,6 +99,16 @@ class PipelineSession:
                 if val is not None:
                     self.settings = self.settings.model_copy(update={opt_field: val})
 
+            if isinstance(self.config, dict):
+                if "use_batch_api" in self.config and self.config["use_batch_api"] is not None:
+                    self.settings = self.settings.model_copy(
+                        update={"use_batch_api": bool(self.config["use_batch_api"])}
+                    )
+            elif "use_batch_api" in getattr(self.config, "model_fields_set", set()) or getattr(self.config, "use_batch_api", False):
+                self.settings = self.settings.model_copy(
+                    update={"use_batch_api": bool(getattr(self.config, "use_batch_api", False))}
+                )
+
         self.state: PipelineState = PipelineState.IDLE
 
         # Baseline archive & incremental ingestion state

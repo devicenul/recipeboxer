@@ -77,6 +77,7 @@ from recipeboxer.models.pipeline import (
     PipelineStartResponse,
     PipelineState,
     PipelineStatus,
+    ScanOrderMode,
 )
 from recipeboxer.models.recipe import RecipeSchema
 from recipeboxer.models.session import SessionDetail, SessionSummary
@@ -454,6 +455,8 @@ async def upload_cards(
     baseline_project_path: Optional[str] = Form(None),
     baseline_session_id: Optional[str] = Form(None),
     auto_start: Optional[bool] = Form(False),
+    use_batch_api: bool = Form(False),
+    scan_order_mode: str = Form("unordered"),
     manager: SessionManager = Depends(get_manager),
     store: SessionStore = Depends(get_store),
     settings: Settings = Depends(get_app_settings),
@@ -530,6 +533,14 @@ async def upload_cards(
             detail="None of the uploaded files were valid recipe card images",
         )
 
+    try:
+        eff_scan_order_mode = ScanOrderMode(str(scan_order_mode or "unordered").strip().lower())
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid scan_order_mode '{scan_order_mode}': {exc}",
+        )
+
     # Get or create PipelineSession
     session = manager.get_session(sid)
     if session is None:
@@ -544,9 +555,23 @@ async def upload_cards(
             slow_batch_interval_seconds=slow_batch_interval_seconds or 2.0,
             model=model or DEFAULT_FLASH_MODEL,
             default_tags=parsed_default_tags,
+            use_batch_api=bool(use_batch_api),
+            scan_order_mode=eff_scan_order_mode,
         )
         session = manager.create_session(config=config, session_id=sid)
     else:
+        if use_batch_api:
+            if hasattr(session.config, "use_batch_api"):
+                session.config.use_batch_api = True
+            elif isinstance(session.config, dict):
+                session.config["use_batch_api"] = True
+            if hasattr(session, "settings") and hasattr(session.settings, "model_copy"):
+                session.settings = session.settings.model_copy(update={"use_batch_api": True})
+        if eff_scan_order_mode != ScanOrderMode.UNORDERED:
+            if hasattr(session.config, "scan_order_mode"):
+                session.config.scan_order_mode = eff_scan_order_mode
+            elif isinstance(session.config, dict):
+                session.config["scan_order_mode"] = eff_scan_order_mode
         if resolved_baseline_path:
             session.baseline_project_path = resolved_baseline_path
             if hasattr(session.config, "baseline_project_path"):
