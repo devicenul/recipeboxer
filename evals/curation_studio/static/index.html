@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>RecipeBoxer Eval Curation Studio</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-title">
+      <h1>RecipeBoxer Eval Studio</h1>
+      <span id="feedback-dir-badge" class="pill pill-muted">Reviews saved outside repo</span>
+    </div>
+    <nav class="tab-nav" aria-label="Workspace Switcher">
+      <button type="button" id="tab-spotcheck" class="tab-btn active" aria-selected="true" aria-controls="panel-spotcheck">
+        Spot-Check Reviewer
+      </button>
+      <button type="button" id="tab-builder" class="tab-btn" aria-selected="false" aria-controls="panel-builder">
+        Eval Set Builder
+      </button>
+    </nav>
+    <div id="live-status" class="live-status" role="status" aria-live="polite"></div>
+  </header>
+
+  <main>
+    <!-- ================================================================== -->
+    <!-- PANEL 1: SPOT-CHECK REVIEWER                                       -->
+    <!-- ================================================================== -->
+    <section id="panel-spotcheck" class="workspace" aria-labelledby="tab-spotcheck">
+      <div class="toolbar">
+        <div class="toolbar-controls">
+          <div class="field-inline">
+            <label for="sc-tier">Tier</label>
+            <select id="sc-tier"></select>
+          </div>
+          <div class="field-inline">
+            <label for="sc-deck">Deck</label>
+            <select id="sc-deck"></select>
+          </div>
+          <div class="field-inline">
+            <label for="sc-mode">View</label>
+            <select id="sc-mode">
+              <option value="sample">20% Sample (Seed 42)</option>
+              <option value="all">All Recipes</option>
+              <option value="unreviewed">Unreviewed Only</option>
+              <option value="needs_edits">Flagged / Needs Edits</option>
+            </select>
+          </div>
+        </div>
+        <div class="toolbar-actions">
+          <span id="sc-progress-text" class="progress-text">0 / 0 reviewed</span>
+          <button type="button" id="sc-copy-md-btn" class="btn btn-secondary">Copy Feedback Markdown</button>
+          <button type="button" id="sc-download-md-btn" class="btn btn-secondary">Download .md</button>
+          <button type="button" id="sc-apply-vault-btn" class="btn btn-accent">Apply Verdicts to Vault</button>
+        </div>
+      </div>
+
+      <div class="spotcheck-grid">
+        <aside class="sidebar" aria-label="Recipe List">
+          <h2>Recipes</h2>
+          <ul id="sc-recipe-list" class="recipe-list"></ul>
+        </aside>
+
+        <div id="sc-empty-state" class="empty-card" hidden>
+          <p>No recipes match this filter.</p>
+        </div>
+
+        <div id="sc-detail-pane" class="detail-grid" hidden>
+          <!-- Column 1: Card Scans & Verbatim -->
+          <div class="panel">
+            <div class="detail-header">
+              <div>
+                <h2 id="sc-recipe-heading">Recipe</h2>
+                <div id="sc-meta-badges" class="badge-row"></div>
+              </div>
+              <div class="nav-btns">
+                <button type="button" id="sc-prev-btn" class="btn btn-secondary">&larr; Prev</button>
+                <span id="sc-index-label" class="index-label">1 / 1</span>
+                <button type="button" id="sc-next-btn" class="btn btn-secondary">Next &rarr;</button>
+              </div>
+            </div>
+
+            <h3>Source Card Images</h3>
+            <p class="hint">Click any image to zoom or rotate inside the lightbox.</p>
+            <div id="sc-images" class="card-images-stack"></div>
+
+            <h3>Verbatim Transcript</h3>
+            <div id="sc-verbatim" class="verbatim-stack"></div>
+          </div>
+
+          <!-- Column 2: Structured GT & Review Form -->
+          <div class="panel">
+            <h2>Structured Ground Truth</h2>
+            <dl id="sc-structured-meta" class="meta-dl"></dl>
+
+            <h3>Ingredients (<span id="sc-ing-count">0</span>)</h3>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Raw Text</th>
+                    <th>Qty</th>
+                    <th>Unit</th>
+                    <th>Item</th>
+                    <th>Section</th>
+                  </tr>
+                </thead>
+                <tbody id="sc-ing-body"></tbody>
+              </table>
+            </div>
+
+            <h3>Directions (<span id="sc-dir-count">0</span>)</h3>
+            <ol id="sc-dir-list" class="dir-list"></ol>
+
+            <div id="sc-notes-block">
+              <h3>Notes / Marginalia</h3>
+              <ul id="sc-gt-notes" class="notes-list"></ul>
+            </div>
+
+            <form id="sc-review-form" class="review-box">
+              <h3>Your Review &amp; Problem Flags</h3>
+              <div class="quick-actions">
+                <button type="button" id="sc-approve-next-btn" class="btn btn-ok">Approve All &amp; Next &rarr;</button>
+                <button type="submit" class="btn btn-primary">Save Review</button>
+                <button type="button" id="sc-save-next-btn" class="btn btn-secondary">Save &amp; Next &rarr;</button>
+              </div>
+
+              <fieldset class="verdict-fieldset">
+                <legend>Overall Verdict</legend>
+                <div class="radio-row">
+                  <label><input type="radio" name="overall" value="Approved" checked> Approved</label>
+                  <label><input type="radio" name="overall" value="Needs_Edits"> Needs Edits</label>
+                  <label><input type="radio" name="overall" value="Exclude"> Exclude from Scoring</label>
+                </div>
+              </fieldset>
+
+              <fieldset class="verdict-fieldset">
+                <legend>Per-Field Checks (click Wrong on any field with issues)</legend>
+                <div class="field-checks-grid">
+                  <div class="check-item">
+                    <span>Grouping / Faces</span>
+                    <div class="radio-pair">
+                      <label><input type="radio" name="fv_grouping" value="OK" checked> OK</label>
+                      <label><input type="radio" name="fv_grouping" value="Wrong"> Wrong</label>
+                    </div>
+                  </div>
+                  <div class="check-item">
+                    <span>Title</span>
+                    <div class="radio-pair">
+                      <label><input type="radio" name="fv_title" value="OK" checked> OK</label>
+                      <label><input type="radio" name="fv_title" value="Wrong"> Wrong</label>
+                    </div>
+                  </div>
+                  <div class="check-item">
+                    <span>Verbatim Text</span>
+                    <div class="radio-pair">
+                      <label><input type="radio" name="fv_verbatim" value="OK" checked> OK</label>
+                      <label><input type="radio" name="fv_verbatim" value="Wrong"> Wrong</label>
+                    </div>
+                  </div>
+                  <div class="check-item">
+                    <span>Ingredients</span>
+                    <div class="radio-pair">
+                      <label><input type="radio" name="fv_ingredients" value="OK" checked> OK</label>
+                      <label><input type="radio" name="fv_ingredients" value="Wrong"> Wrong</label>
+                    </div>
+                  </div>
+                  <div class="check-item">
+                    <span>Directions</span>
+                    <div class="radio-pair">
+                      <label><input type="radio" name="fv_directions" value="OK" checked> OK</label>
+                      <label><input type="radio" name="fv_directions" value="Wrong"> Wrong</label>
+                    </div>
+                  </div>
+                  <div class="check-item">
+                    <span>Metadata (Yield/Note)</span>
+                    <div class="radio-pair">
+                      <label><input type="radio" name="fv_metadata" value="OK" checked> OK</label>
+                      <label><input type="radio" name="fv_metadata" value="Wrong"> Wrong</label>
+                    </div>
+                  </div>
+                </div>
+              </fieldset>
+
+              <fieldset class="verdict-fieldset">
+                <legend>Quick Problem Tags</legend>
+                <div class="tags-grid" id="sc-problem-tags">
+                  <label><input type="checkbox" name="problem_tag" value="wrong_pairing"> Wrong card pairing/order</label>
+                  <label><input type="checkbox" name="problem_tag" value="missed_recipe_split"> Missed multi-recipe split</label>
+                  <label><input type="checkbox" name="problem_tag" value="ocr_misread"> OCR misread word/fraction</label>
+                  <label><input type="checkbox" name="problem_tag" value="omitted_line"> Missing ingredient/step</label>
+                  <label><input type="checkbox" name="problem_tag" value="hallucination"> Fabricated/guessed text</label>
+                  <label><input type="checkbox" name="problem_tag" value="bad_qty_unit"> Bad qty/unit parse</label>
+                  <label><input type="checkbox" name="problem_tag" value="unreadable_card"> Too illegible to score</label>
+                </div>
+              </fieldset>
+
+              <div class="field-block">
+                <label for="sc-review-notes">Reviewer Notes / Corrections</label>
+                <textarea id="sc-review-notes" rows="3" placeholder="e.g., Card 2 missing 1/2 tsp salt; flour misread as flower"></textarea>
+              </div>
+            </form>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================== -->
+    <!-- PANEL 2: EVAL SET BUILDER                                          -->
+    <!-- ================================================================== -->
+    <section id="panel-builder" class="workspace" aria-labelledby="tab-builder" hidden>
+      <div class="toolbar">
+        <div class="toolbar-controls">
+          <div class="field-inline">
+            <label for="b-session-select">Draft Session</label>
+            <select id="b-session-select"></select>
+          </div>
+          <button type="button" id="b-new-session-btn" class="btn btn-secondary">+ New Eval Set Draft</button>
+        </div>
+        <div class="toolbar-actions">
+          <span id="b-validation-badge" class="pill pill-muted">No images yet</span>
+          <button type="button" id="b-save-draft-btn" class="btn btn-secondary">Save Draft</button>
+          <button type="button" id="b-commit-btn" class="btn btn-accent">Commit &amp; Encrypt Eval Set</button>
+        </div>
+      </div>
+
+      <div class="builder-meta panel">
+        <h2>1. Target Deck Metadata &amp; Image Import</h2>
+        <div class="meta-inputs-grid">
+          <div class="field-block">
+            <label for="b-tier">Target Tier</label>
+            <select id="b-tier">
+              <option value="T4">T4 (Real-User Photos)</option>
+              <option value="T3">T3 (Real-World Modern)</option>
+              <option value="T1">T1 (Dev-Eval)</option>
+            </select>
+          </div>
+          <div class="field-block">
+            <label for="b-deck-id">Deck ID</label>
+            <input type="text" id="b-deck-id" value="d01" pattern="[A-Za-z0-9_-]+" aria-describedby="b-deck-help">
+            <span id="b-deck-help" class="hint">Letters, digits, _ or - (e.g. d01, kitchen_box_1)</span>
+          </div>
+          <div class="field-block">
+            <label for="b-deck-type">Deck Type</label>
+            <input type="text" id="b-deck-type" value="real_user" placeholder="real_user, mixed, homogeneous">
+          </div>
+          <div class="field-block checkbox-self">
+            <label><input type="checkbox" id="b-allow-shared" checked> Allow same image in multiple recipes (multi-recipe pages)</label>
+          </div>
+        </div>
+
+        <div class="import-row">
+          <div class="field-block upload-box">
+            <label for="b-file-input">Upload Images (Phone / Scanner)</label>
+            <input type="file" id="b-file-input" accept="image/*" multiple>
+            <span class="hint">GPS/device metadata is stripped on commit; DateTimeOriginal &amp; upright orientation are preserved.</span>
+          </div>
+          <form id="b-folder-form" class="folder-import-form">
+            <div class="field-block folder-input-wrap">
+              <label for="b-folder-path">Or Import Local Folder Path</label>
+              <input type="text" id="b-folder-path" placeholder="/Users/.../my_recipe_photos">
+            </div>
+            <button type="submit" class="btn btn-secondary">Import Folder</button>
+          </form>
+        </div>
+      </div>
+
+      <div class="builder-grid">
+        <!-- Left: Uploaded / Staged Images -->
+        <div class="panel">
+          <div class="section-bar">
+            <h2>2. Select Card Faces in Reading Order (<span id="b-img-count">0</span>)</h2>
+            <div class="inline-btns">
+              <button type="button" id="b-select-unassigned-btn" class="btn btn-secondary">Select Next Unassigned</button>
+              <button type="button" id="b-clear-sel-btn" class="btn btn-secondary">Clear Selection</button>
+            </div>
+          </div>
+          <p class="hint">Click images in Part 1 &rarr; Part 2 order to select them, toggle Distractor on non-recipe photos, or double-click to inspect full size.</p>
+          <div class="selection-bar">
+            <span id="b-selection-summary">0 selected</span>
+            <div class="inline-btns">
+              <button type="button" id="b-create-group-btn" class="btn btn-primary" disabled>Create Recipe Group from Selected</button>
+              <button type="button" id="b-add-to-active-btn" class="btn btn-secondary" disabled>Add to Active Group</button>
+            </div>
+          </div>
+          <div id="b-image-grid" class="image-grid"></div>
+        </div>
+
+        <!-- Right: Recipe Groups & Metadata (No Transcription Required) -->
+        <div class="panel">
+          <div class="section-bar">
+            <h2>3. Recipe Groups &amp; GT Metadata (<span id="b-group-count">0</span>)</h2>
+          </div>
+          <p class="hint">Only grouping &amp; evaluation metadata is needed here (no manual recipe transcription — text GT stays <code>pending_draft</code>).</p>
+          <div id="b-groups-list" class="groups-list"></div>
+          <div id="b-commit-result" class="commit-result" hidden></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Image Lightbox Dialog -->
+  <dialog id="lightbox" closedby="any" aria-labelledby="lightbox-title">
+    <div class="dialog-header">
+      <h1 id="lightbox-title">Card Image Preview</h1>
+      <div class="inline-btns">
+        <button type="button" id="lb-rotate-btn" class="btn btn-secondary">Rotate 90&deg;</button>
+        <button type="button" id="lb-zoom-btn" class="btn btn-secondary">Toggle Zoom</button>
+        <form method="dialog">
+          <button value="close" class="btn btn-secondary">Close</button>
+        </form>
+      </div>
+    </div>
+    <div class="lightbox-body">
+      <img id="lightbox-img" src="" alt="Card preview">
+    </div>
+  </dialog>
+
+  <!-- Confirmation Modal Dialog -->
+  <dialog id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-desc">
+    <h1 id="confirm-title">Confirm Vault Update</h1>
+    <p id="confirm-desc"></p>
+    <form method="dialog" class="dialog-actions">
+      <button value="cancel" class="btn btn-secondary" autofocus>Cancel</button>
+      <button value="confirm" class="btn btn-accent">Confirm</button>
+    </form>
+  </dialog>
+
+  <script src="/static/app.js" type="module"></script>
+</body>
+</html>
