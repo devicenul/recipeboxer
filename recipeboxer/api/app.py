@@ -41,6 +41,7 @@ FALLBACK_SPA_HTML = """<!DOCTYPE html>
     <div class="card">
       <h1>RecipeBoxer</h1>
       <p>FastAPI Backend &amp; Embedded SPA Server is active.</p>
+      <p>Frontend UI not built yet. Run <code>cd frontend &amp;&amp; npm ci &amp;&amp; npm run build</code>.</p>
       <span class="badge">API Ready on /api</span>
     </div>
   </div>

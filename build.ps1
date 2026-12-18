@@ -95,6 +95,32 @@ if (-not (Test-Path "$ScriptDir\dist")) {
 Write-Step "Verifying build tools (build, wheel, setuptools, pyinstaller)..."
 & $Python -m pip install --quiet --upgrade build wheel setuptools pyinstaller
 
+# Step 0: Build Frontend React SPA into recipeboxer/api/static/
+if (Test-Path "$ScriptDir\frontend\package.json") {
+    if (-not (Get-Command "npm" -ErrorAction SilentlyContinue)) {
+        Write-Err "npm is required to build the frontend SPA. Please install Node.js 18+ / npm."
+        exit 1
+    }
+    Write-Step "Building frontend React SPA..."
+    Push-Location "$ScriptDir\frontend"
+    try {
+        if (-not (Test-Path "node_modules")) {
+            & npm ci --no-audit --no-fund
+            if ($LASTEXITCODE -ne 0) {
+                Write-Err "Frontend npm ci failed."
+                exit 1
+            }
+        }
+        & npm run build
+        if ($LASTEXITCODE -ne 0) {
+            Write-Err "Frontend npm run build failed."
+            exit 1
+        }
+    } finally {
+        Pop-Location
+    }
+}
+
 # Step A: Build Wheel & Sdist
 if ($BuildMode -eq "all" -or $BuildMode -eq "wheel") {
     Write-Step "Building standard distribution packages (wheel & sdist)..."

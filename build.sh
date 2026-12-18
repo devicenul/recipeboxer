@@ -103,6 +103,22 @@ mkdir -p "${SCRIPT_DIR}/dist"
 log_step "Verifying build tools (build, wheel, setuptools, pyinstaller)..."
 ${PYTHON} -m pip install --quiet --upgrade build wheel setuptools pyinstaller
 
+# Step 0: Build Frontend React SPA into recipeboxer/api/static/
+if [[ -f "${SCRIPT_DIR}/frontend/package.json" ]]; then
+    if ! command -v npm &>/dev/null; then
+        log_error "npm is required to build the frontend SPA. Please install Node.js 18+ / npm."
+        exit 1
+    fi
+    log_step "Building frontend React SPA..."
+    (
+        cd "${SCRIPT_DIR}/frontend"
+        if [[ ! -d node_modules ]]; then
+            npm ci --no-audit --no-fund
+        fi
+        npm run build
+    )
+fi
+
 # Step A: Build Wheels & Sdist
 if [[ "${BUILD_MODE}" == "all" || "${BUILD_MODE}" == "wheel" ]]; then
     log_step "Building standard distribution packages (wheel & sdist)..."

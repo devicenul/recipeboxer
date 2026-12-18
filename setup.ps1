@@ -134,6 +134,34 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 
+# Build frontend SPA if not already built and npm is available
+$FrontendPkg = Join-Path $ScriptDir "frontend\package.json"
+$StaticIndex = Join-Path $ScriptDir "recipeboxer\api\static\index.html"
+if ((Test-Path $FrontendPkg) -and (-not (Test-Path $StaticIndex))) {
+    if (Get-Command "npm" -ErrorAction SilentlyContinue) {
+        Write-Host "Building frontend React SPA into recipeboxer/api/static/..." -ForegroundColor Yellow
+        Push-Location (Join-Path $ScriptDir "frontend")
+        try {
+            if (-not (Test-Path "node_modules")) {
+                & npm ci --no-audit --no-fund
+                if ($LASTEXITCODE -ne 0) {
+                    Write-Error "ERROR: Frontend npm ci failed."
+                    exit 1
+                }
+            }
+            & npm run build
+            if ($LASTEXITCODE -ne 0) {
+                Write-Error "ERROR: Frontend npm run build failed."
+                exit 1
+            }
+        } finally {
+            Pop-Location
+        }
+    } else {
+        Write-Warning "npm not found; skipping frontend SPA build. Run 'cd frontend && npm ci && npm run build' to build the UI."
+    }
+}
+
 # 5. Verify installation & display version banner
 Write-Host "[5/5] Verifying installation..." -ForegroundColor Yellow
 $InstalledVersion = (& $VenvPython -c "import recipeboxer; print(recipeboxer.__version__)")

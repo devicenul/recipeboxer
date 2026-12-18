@@ -710,6 +710,7 @@ class TestStaticAssetFallbackRouting:
     ):
         """Verifies root-level static files (e.g. manifest.json, favicon.ico) are served directly."""
         static_dir = Path(__file__).parent.parent / "recipeboxer" / "api" / "static"
+        static_dir.mkdir(parents=True, exist_ok=True)
         manifest_file = static_dir / "manifest.json"
 
         manifest_content = '{"name": "RecipeBoxer App", "short_name": "RecipeBoxer", "start_url": "/"}'

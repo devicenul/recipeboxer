@@ -185,6 +185,7 @@ cython_debug/
 # RecipeBoxer specific runtime & agent files
 .agents/
 .recipeboxer_cache/
+recipeboxer/api/static/
 exports/*
 !exports/.gitkeep
 evals/reports/*

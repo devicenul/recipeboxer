@@ -149,6 +149,22 @@ fi
 echo "Installing RecipeBoxer in editable mode (-e .)..."
 "${VENV_PYTHON}" -m pip install -e "${SCRIPT_DIR}"
 
+# Build frontend SPA if not already built and npm is available
+if [ -f "${SCRIPT_DIR}/frontend/package.json" ] && [ ! -f "${SCRIPT_DIR}/recipeboxer/api/static/index.html" ]; then
+    if command -v npm >/dev/null 2>&1; then
+        echo "Building frontend React SPA into recipeboxer/api/static/..."
+        (
+            cd "${SCRIPT_DIR}/frontend"
+            if [ ! -d node_modules ]; then
+                npm ci --no-audit --no-fund
+            fi
+            npm run build
+        )
+    else
+        echo "WARN: npm not found; skipping frontend SPA build. Run 'cd frontend && npm ci && npm run build' to build the UI."
+    fi
+fi
+
 # 5. Verify installation & display version banner
 echo "[5/5] Verifying installation..."
 RECIPEBOXER_VERSION="$("${VENV_PYTHON}" -c "import recipeboxer; print(recipeboxer.__version__)")"

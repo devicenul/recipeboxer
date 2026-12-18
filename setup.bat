@@ -89,6 +89,34 @@ if !ERRORLEVEL! NEQ 0 (
     exit /b 1
 )
 
+rem Build frontend SPA if not already built and npm is available
+if exist "%SCRIPT_DIR%frontend\package.json" (
+    if not exist "%SCRIPT_DIR%recipeboxer\api\static\index.html" (
+        where npm >nul 2>&1
+        if !ERRORLEVEL! EQU 0 (
+            echo Building frontend React SPA into recipeboxer\api\static\...
+            pushd "%SCRIPT_DIR%frontend"
+            if not exist "node_modules" (
+                call npm ci --no-audit --no-fund
+                if !ERRORLEVEL! NEQ 0 (
+                    popd
+                    echo ERROR: Frontend npm ci failed. >&2
+                    exit /b 1
+                )
+            )
+            call npm run build
+            if !ERRORLEVEL! NEQ 0 (
+                popd
+                echo ERROR: Frontend npm run build failed. >&2
+                exit /b 1
+            )
+            popd
+        ) else (
+            echo WARN: npm not found; skipping frontend SPA build.
+        )
+    )
+)
+
 echo [5/5] Verifying installation...
 for /f "delims=" %%R in ('"%VENV_PYTHON%" -c "import recipeboxer; print(recipeboxer.__version__)"') do (
     set "RECIPEBOXER_VERSION=%%R"
