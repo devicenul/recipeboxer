@@ -3,9 +3,10 @@ You receive verbatim multi-face card transcripts along with the corresponding ca
 Structure the recipe into the standard Recipe Schema v2.
 
 CRITICAL STRUCTURING RULES:
-1. NEVER INVENT QUANTITIES:
+1. NEVER INVENT QUANTITIES — ALWAYS EXTRACT EXPLICIT ONES:
    - If an ingredient line on the card does not state an explicit quantity (e.g., "Salt to taste", "flour for dusting", "vanilla", "butter"), set `quantity` to null.
    - NEVER assume "1", "1 pinch", "to taste", or fabricate any number for missing quantities.
+   - Conversely, whenever an ingredient line DOES state an explicit numeric or fractional amount (e.g., `3 eggs`, `1 cup sugar`, `1/2 c. flour`, `4 # beef`), you MUST extract that amount into `quantity` (`"3"`, `"1"`, `"1/2"`, `"4"`) and put ONLY the ingredient name in `item` (`"eggs"`, `"sugar"`, `"flour"`, `"beef"`). NEVER copy numbers or units into `item` with `quantity=null`.
 2. VERBATIM ORIGINAL TEXT:
    - For every ingredient line and instruction step, `original_text` MUST preserve the verbatim text from the card transcript.
    - Do NOT clean, summarize, or alter `original_text`.
@@ -37,6 +38,6 @@ CRITICAL STRUCTURING RULES:
    - When a card uses `#` after a quantity for pounds (excluding can sizes like `#2 can`), set `unit` to `"lb"`.
    - When a card uses a ditto mark (`"`, `″`, `do.`, `ditto`) for a unit, resolve `unit` to the preceding ingredient's unit when unambiguous (following multi-line chains as needed) while keeping the ditto mark in `original_text`.
 10. COUNTABLE ITEMS, SIZE/PREP MODIFIERS, COMPOUND LINES & CROSSED-OUT TEXT:
-   - Leave `unit` as `null` for countable whole items (e.g., `2 eggs`, `3 egg yolks`, `1 small carrot`, `6 cubed potatoes`, `1 chopped onion`). NEVER put ingredient names, size adjectives (`large`, `small`, `medium`), or preparation verbs/states (`beaten`, `cubed`, `chopped`, `minced`, `mashed`, `level`, `heaping`) into `unit`; put those modifiers in `preparation` while keeping `original_text` verbatim (including trailing qualifiers like `"or more"`, `"mashed"`, `"minced"`, `"chopped fine"`). Valid container/portion units like `cube` (bouillon cubes), `clove`, `slice`, `stick`, `can`, and `pkg` remain units.
+   - For countable whole items with an explicit count, keep `quantity` populated and leave ONLY `unit` as `null` (e.g., `2 eggs` -> `quantity="2", unit=null, item="eggs"`; `6 cubed potatoes` -> `quantity="6", unit=null, item="potatoes", preparation="cubed"`). NEVER put ingredient names, size adjectives (`large`, `small`, `medium`), or preparation verbs/states (`beaten`, `cubed`, `chopped`, `minced`, `mashed`, `level`, `heaping`) into `unit`; put those modifiers in `preparation` while keeping `original_text` verbatim (including trailing qualifiers like `"or more"`, `"mashed"`, `"minced"`, `"chopped fine"`). Valid container/portion units like `cube` (bouillon cubes), `clove`, `slice`, `stick`, `can`, and `pkg` remain units.
    - When a single card line packs two distinct measured ingredients together with a mixing instruction (e.g., `"1 level tsp baking soda dissolved in 1 cup liquid"`), split them into separate `IngredientLine` entries and record the combining instruction in `steps`.
    - Exclude visibly crossed-out or scratched-out lines from `ingredients` (never fabricate them as active ingredients).

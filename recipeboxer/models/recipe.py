@@ -626,10 +626,15 @@ class Recipe(BaseModel):
                 if not raw_text:
                     parts = [p for p in [ing.quantity, ing.unit, ing.item] if p]
                     raw_text = " ".join(parts).strip()
+                qty_val = ing.quantity
+                if qty_val is None and ing.normalized_quantity is not None:
+                    nq = float(ing.normalized_quantity)
+                    qty_val = str(int(nq)) if nq.is_integer() else str(round(nq, 4))
+                unit_val = ing.normalized_unit if ing.normalized_text is not None else ing.unit
                 ingredients_list.append({
                     "raw": raw_text,
-                    "quantity": ing.quantity,
-                    "unit": ing.unit,
+                    "quantity": qty_val,
+                    "unit": unit_val,
                     "item": ing.item,
                     "section": sec_name,
                 })

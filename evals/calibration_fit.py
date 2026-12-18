@@ -458,9 +458,15 @@ def fit_recipe_model_with_cv(
     feature_names: Optional[Sequence[str]] = None,
     *,
     l2: float = 1.0,
+    min_feature_std: float = 0.03,
     calibrate_temperature: bool = True,
 ) -> Any:
-    """Fits the recipe-level LogisticModel and optional out-of-fold temperature scaling."""
+    """Fits the recipe-level LogisticModel and optional out-of-fold temperature scaling.
+
+    Features with standard deviation below ``min_feature_std`` are clamped to their column
+    mean during fitting so near-constant columns (e.g., flat OCR confidence on synthetic cards)
+    receive zero weight instead of diverging on small-sample noise.
+    """
     from recipeboxer.correlation.linkmodel import RECIPE_FEATURES, LogisticModel
 
     X_arr = np.asarray(X, dtype=float)
@@ -474,7 +480,24 @@ def fit_recipe_model_with_cv(
     else:
         names = list(RECIPE_FEATURES[: X_arr.shape[1]])
 
-    model = LogisticModel(names).fit(X_arr, y_arr, l2=l2)
+    global_mean = X_arr.mean(axis=0)
+    global_low_var = X_arr.std(axis=0) < float(min_feature_std)
+
+    def _mask_low_var(arr: np.ndarray) -> np.ndarray:
+        out = arr.copy()
+        sub_mean = out.mean(axis=0)
+        bad = global_low_var | (out.std(axis=0) < float(min_feature_std))
+        if np.any(bad):
+            out[:, bad] = sub_mean[bad]
+        return out
+
+    X_fit = _mask_low_var(X_arr)
+    model = LogisticModel(names).fit(X_fit, y_arr, l2=l2)
+    if np.any(global_low_var):
+        model.mean[global_low_var] = global_mean[global_low_var]
+        model.scale[global_low_var] = 1.0
+        model.coef[global_low_var] = 0.0
+
     n = len(y_arr)
     if calibrate_temperature and n >= 20 and 0.0 < float(y_arr.sum()) < float(n):
         pos_idx = [i for i in range(n) if y_arr[i] >= 0.5]
@@ -492,7 +515,7 @@ def fit_recipe_model_with_cv(
                 tr = fold_of != f
                 va = fold_of == f
                 if 0.0 < float(y_arr[tr].sum()) < float(np.sum(tr)):
-                    fm = LogisticModel(names).fit(X_arr[tr], y_arr[tr], l2=l2)
+                    fm = LogisticModel(names).fit(_mask_low_var(X_arr[tr]), y_arr[tr], l2=l2)
                     oof_logits[va] = fm.logit(X_arr[va])
                     valid[va] = True
             if bool(np.all(valid)):

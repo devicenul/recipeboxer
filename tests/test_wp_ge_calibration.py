@@ -294,3 +294,14 @@ def test_build_xcal_rows_includes_unmatched_and_cv_temperature() -> None:
     m = fit_recipe_model_with_cv(X, y, feature_names=rows[0]["feature_names"], l2=2.0, calibrate_temperature=True)
     assert m.fitted
     assert 0.25 <= m.temperature <= 6.0
+
+    # Near-constant columns (std < 0.03) receive zero weight instead of diverging on noise
+    X_flat = np.column_stack([
+        rng.normal(0.0, 1.0, size=40),
+        0.96 + rng.normal(0.0, 0.01, size=40),
+    ])
+    y_sig = (X_flat[:, 0] > 0.0).astype(float)
+    m_flat = fit_recipe_model_with_cv(X_flat, y_sig, feature_names=["signal", "flat_conf"], l2=2.0, calibrate_temperature=False)
+    assert m_flat.coef[1] == 0.0
+    assert m_flat.scale[1] == 1.0
+    assert m_flat.coef[0] > 0.0
