@@ -28,13 +28,14 @@ RecipeBoxer is structured as a decoupled, multi-stage pipeline designed for phys
 |       ┌───────────────────┬──────────────────┴────────────────────┬───────────────────┐       |
 |       ▼                   ▼                                       ▼                   ▼       |
 |  [ Stage 1 ]        [ Stage 2 ]                             [ Stage 3 ]         [ Stage 4 ]   |
-|  INGESTION & DUP-   FINGERPRINTING                          CORRELATION        HITL BARRIER   |
+|  INGESTION & DUP-   FINGERPRINTING & UPFRONT OCR            CORRELATION        HITL BARRIER   |
 |  SKIPPING           • CV Preprocessing (Deskewing,          • CIELAB ΔE        • Async Event  |
-|  • BaseSource-        Border Cropping, CLAHE Contrast)      • Proximity Decay    Pause Barrier|
-|    Provider         • Content-Addressed SQLite Cache        • Mirrored Stains  • Rapid Queue  |
-|  • SHA-256 Skip     • Modality Router (95.7% accuracy)      • Semantic Verify  • Candidate    |
-|  • ScannedCard        (Cached in SQLite FingerprintCache)   • Sequence Chaining  Drawer       |
-|                                                             • Multi-Card Group  • Visual Tools|
+|  • BaseSource-        Border Cropping, CLAHE Contrast)      • EXIF-only Gap    Pause Barrier|
+|    Provider         • Ink Density (Blank Card Detection)    • ScanOrderMode    • Compare Zoom |
+|  • SHA-256 Skip     • Upfront full_transcript +             • Text-First         & Filtered   |
+|  • ScannedCard        content_category + Multi-Recipe Flag    SetVerifier        Candidate UI |
+|  • EXIF CaptureMeta • Optional Batch API (generate_batch)   • LIKELY_REJECT    • Page Split   |
+|                       (Cached in SQLite FingerprintCache)     & Path Cover       (CardRegion) |
 |                                                                                       │       |
 |       ┌───────────────────────────────────────────────────────────────────────────────┘       |
 |       ▼                                                                                       |
@@ -369,7 +370,7 @@ frontend/src/
 ├── components/
 │   ├── layout/                 # Header, Navigation tabs, telemetry StatusBar
 │   ├── ingestion/              # SessionLauncher, Dropzone, ConfigPanel, ProgressDashboard
-│   ├── hitl/                   # HitlWorkspace, RapidQueueCard, CandidateDrawer, MultiCardGrouping
+│   ├── hitl/                   # HitlWorkspace, RapidQueueCard, CandidateDrawer, CandidateCompareModal, MultiCardGrouping, MultiRecipeSplitModal
 │   ├── viewer/                 # CardViewerCanvas, VisualToolbar, FilterControls
 │   ├── recipe/                 # RecipeEditorView, RecipeForm, Dynamic List Inputs, TagManager
 │   ├── export/                 # ExportDialog, CsvPreview, JsonLdPreview, RawJsonPreview
@@ -385,7 +386,7 @@ frontend/src/
 
 ### 3.1 Vite Build & Static Asset Mounting Contract
 
-The Vite build system compiles frontend assets directly into the Python backend package:
+The Vite build system compiles frontend assets on demand into the gitignored `recipeboxer/api/static/` directory (built automatically by `./setup.sh` / `setup.ps1` / `setup.bat` when missing, and always rebuilt by `./build.sh` / `build.ps1`):
 
 ```
 frontend/dist/ (Not used)

@@ -9,12 +9,12 @@ Welcome to the **RecipeBoxer** developer and AI agent guidance repository. This 
 **RecipeBoxer** is an intelligent recipe card digitization and Human-in-the-Loop (HITL) correlation platform designed to convert physical, vintage, handwritten, and multi-sided recipe card collections into structured digital recipes and Plan To Eat CSV exports.
 
 The platform combines:
-1. **Multi-Modal Visual Fingerprinting**: Physical substrate analysis (CIELAB color, ruling patterns, card stock, ink medium, stain bleed-through) using Google Gemini 2.5 Flash.
-2. **Open-Ended N-Part Sequence Correlation**: Fast physical heuristic screening ($\Delta E$ color distance, scan proximity decay, ruling, horizontally mirrored stain bleed-through) followed by Gemini multimodal semantic continuity reasoning and maximal DAG sequence path chaining for recipes of arbitrary length ($N \ge 1$).
-3. **Asynchronous HITL Review Pipeline**: A non-blocking cooperative async barrier where ambiguous card sequences pause for human verification, candidate replacement, sequence reordering ("Part 1 ... N"), splitting, or rejection.
-4. **Structured Recipe Transcription**: Multimodal transcription into validated Pydantic `RecipeSchema` objects with standardized numbering, clean ingredients, and tag deduplication.
-5. **Multi-Format Exporters**: RFC 4180-compliant 9-column CSV for Plan To Eat, Schema.org Recipe JSON-LD with ISO 8601 duration strings, and standard JSON formats.
-6. **Embedded React 18+ TypeScript SPA**: A modern single-page application built with Vite and Tailwind CSS, featuring real-time Server-Sent Events (SSE), split-screen recipe editing, an interactive pan/zoom/filter card canvas, and static distribution directly inside FastAPI.
+1. **Multi-Modal Visual Fingerprinting & Upfront OCR**: Physical substrate analysis (CIELAB color, ruling patterns, card stock, ink medium, `ink_density` blank detection, stain bleed-through) plus full-face `full_transcript`, `content_category`, and `contains_multiple_recipes` flagging using Gemini 4 Hydrogen (`gemini-4-hydrogen`, or `gemini-3.5-flash-lite` in `economy`).
+2. **Open-Ended N-Part Sequence Correlation**: Fast physical heuristic screening ($\Delta E$ color distance, EXIF-only `capture_gap`, `ScanOrderMode` neighbor guarantees, ruling, horizontally mirrored stain bleed-through) followed by full-text `content_xref` / `step_continuity`, two-tier text-first `SetVerifier` with multimodal escalation, `is_likely_reject()` gating (`LIKELY_REJECT`), and maximal DAG `path_cover` chaining ($N \ge 1$).
+3. **Asynchronous HITL Review Pipeline**: A non-blocking cooperative async barrier where ambiguous card sequences pause for human verification, side-by-side zoomable `CandidateCompareModal`, default-filtered candidate selection with auto-detach, `MultiRecipeSplitModal` (`CardRegion` cropping), sequence reordering ("Part 1 ... N"), or `LIKELY_REJECT` triage.
+4. **Structured Recipe Transcription & Batch API**: Multimodal transcription (reusing clean upfront transcripts when eligible) into validated Pydantic `RecipeSchema` objects, plus opt-in `GeminiBatchRunner` (`--batch`) for a 50% discount on Stage 2/3 batch calls.
+5. **Multi-Format Exporters**: 9 formats (Plan To Eat RFC 4180 CSV, Schema.org JSON-LD, Heirloom DOCX, Printable PDF with XObject deduplication, Google Docs, Obsidian Markdown with `source_regions` + shared wikilinks, Cooklang, Paprika, Raw JSON) with cropped multi-recipe regions and `.recipeboxer` project archives.
+6. **Embedded React 18+ TypeScript SPA**: A modern single-page application built on demand (`setup.*`/`build.*`, gitignored `recipeboxer/api/static/`) with Vite and Tailwind CSS, featuring real-time Server-Sent Events (SSE), split-screen recipe editing, and static distribution directly inside FastAPI.
 
 ---
 
@@ -63,9 +63,10 @@ The platform combines:
 │   ├── ingestion/              # Card scanning, validation, and parallel/batch runners
 │   ├── correlation/            # Directed sequence transition verifier & path chaining optimizer
 │   ├── extraction/             # Multimodal recipe transcription into RecipeSchema
-│   ├── exporter/               # Plan To Eat CSV, Schema.org JSON-LD, and JSON serializers
+│   ├── ai/                     # LLMClient, GenAIClient, GeminiBatchRunner (batch.py), CostLedger/PriceTable
+│   ├── exporter/               # 9 recipe exporters + image_utils.py (region cropping, PDF XObject dedup)
 │   └── api/                    # FastAPI REST routes, SSE events, and SPA static hosting
-│       └── static/             # Vite production build distribution (index.html, assets/)
+│       └── static/             # Gitignored Vite build output (built on demand by setup.*/build.*)
 ├── frontend/                   # React 18+ TypeScript SPA source
 │   ├── package.json            # NPM dependencies (React 18, TypeScript, Tailwind, Lucide, Vitest)
 │   ├── vite.config.ts          # Vite build config with outDir: recipeboxer/api/static
@@ -96,12 +97,12 @@ The platform combines:
 .\setup.ps1
 ```
 
-### 2. Running Automated Tests (2,205 Passing Tests)
+### 2. Running Automated Tests
 ```bash
-# Run all Python backend tests (1,848 tests across Tiers 1–5 and challenger suites)
+# Run all Python backend tests
 ./test.sh
 
-# Run all Frontend Vitest tests (357 tests across 29 suites)
+# Run all Frontend Vitest tests (408 tests across 35 files)
 cd frontend && npm test -- --run
 
 # Run both in sequence
@@ -135,8 +136,8 @@ When operating in this codebase as an autonomous AI agent or contributor, you mu
    - Offline tests must use dedicated fixtures from `tests/conftest.py` (such as `MockGeminiClient` or `synthetic_card_deck`), never hardcoded bypasses in `recipeboxer/`.
 
 2. **Regression Gate — 100% Pass Rate**:
-   - The repository maintains **2,205 passing tests** (1,848 Python pytest tests + 357 Frontend Vitest tests across 29 suites).
-   - Zero test failures or regressions are permitted. After every code modification, run `./test.sh` and `cd frontend && npm test -- --run` to confirm all tests pass.
+   - Keep all Python pytest (`./test.sh`) and Frontend Vitest (`cd frontend && npm test -- --run`) suites passing at 100%.
+   - Zero test failures or regressions are permitted. After every code modification, run the relevant backend/frontend suites (plus `tests/anticheat/test_static_invariants.py`) and ensure `npm run build` succeeds.
 
 3. **Respect System Invariants**:
    - Read and adhere to [**`_agents/INVARIANTS.md`**](INVARIANTS.md) before modifying storage, API routing, CSV serialization, HITL barrier synchronization, or frontend event handling.

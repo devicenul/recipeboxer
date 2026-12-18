@@ -213,24 +213,26 @@ python -m evals.harness.run \
 ```
 
 ### 6.2 Verified Model Pricing (`recipeboxer/data/pricing.toml`)
-All pricing verified as of 2026-10-14 against Google AI Studio Standard paid tier (rates per million tokens):
+Rates in USD per million tokens (MTok) on Google AI Studio Standard paid tier (Batch API runs apply `batch_discount = 0.5`, i.e., 50% off):
 
-| Model ID | Input / MTok | Output / MTok | Thinking / MTok | Notes |
-|---|:---:|:---:|:---:|---|
-| **`gemini-3.8-flash`** | \$0.75 | \$3.75 | \$3.75 | Promotional rate through 2026-12-31 (then \$1.50 / \$7.50) |
-| **`gemini-3.6-flash`** | \$0.75 | \$3.75 | \$3.75 | Promotional rate through 2026-12-31 (then \$1.50 / \$7.50) |
-| **`gemini-3.5-flash-lite`** | \$0.30 | \$2.50 | \$2.50 | High-efficiency model for fingerprinting & screening |
-| **`gemini-3.1-pro-preview`** | \$2.00 | \$12.00 | \$12.00 | Pro tier ($>200\text{k}$ context: \$4.00 in / \$18.00 out) |
-| **`gemini-embedding-2`** | \$0.20 | \$0.00 | \$0.00 | Multimodal substrate & text embeddings |
+| Model ID | Input / MTok | Output / MTok | Thinking / MTok | Batch Discount | Notes |
+|---|:---:|:---:|:---:|:---:|---|
+| **`gemini-4-hydrogen`** | \$1.50 | \$7.50 | \$7.50 | 0.5× (\$0.75 / \$3.75) | **Default Flash tier** (Wave 2 upgrade; verified 2026-12-17) |
+| **`gemini-4-neon`** | \$3.00 | \$15.00 | \$15.00 | 0.5× (\$1.50 / \$7.50) | **Default Pro tier** (`JUDGE` & `best` profile; verified 2026-12-17) |
+| **`gemini-3.8-flash`** | \$0.75 | \$3.75 | \$3.75 | 0.5× | Legacy Flash baseline (`honest_v1`); promo rate through 2026-12-31 (then \$1.50 / \$7.50) |
+| **`gemini-3.6-flash`** | \$0.75 | \$3.75 | \$3.75 | 0.5× | Self-consistency secondary read model; promo rate through 2026-12-31 (then \$1.50 / \$7.50) |
+| **`gemini-3.5-flash-lite`** | \$0.30 | \$2.50 | \$2.50 | 0.5× | High-efficiency model for `economy` fingerprinting & screening |
+| **`gemini-3.1-pro-preview`** | \$2.00 | \$12.00 | \$12.00 | 0.5× | Legacy Pro tier ($>200\text{k}$ context: \$4.00 in / \$18.00 out) |
+| **`gemini-embedding-2`** | \$0.20 | \$0.00 | \$0.00 | 0.5× | Multimodal substrate & text embeddings |
 
 > [!NOTE]
 > `gemini-3.7-flash` exists in `models.list` but is absent from Google's official pricing page as of October 2026. It is deliberately left unpriced in `pricing.toml` (cost = None) to avoid unverified price assumptions.
 
 ### 6.3 Estimated Cost per Card by Quality Profile
-*(Approximate estimates based on token usage calibration)*:
-- **Economy Profile**: ~\$0.005 – \$0.015 per card (Flash-Lite fingerprinting & set-verify, Flash extraction, no thinking).
-- **Balanced Profile** (Default): ~\$0.02 – \$0.05 per card (Flash across all stages, adaptive thinking on cursive/damaged cards, grounding enabled).
-- **Best Profile**: ~\$0.10 – \$0.25 per card (Pro models for set verification, transcription, and structuring; 2048 thinking tokens; self-consistency enabled).
+*(Approximate Standard-tier estimates; passing `--batch` to `evals.harness.run` halves Stage 2 & Stage 3 costs)*:
+- **Economy Profile**: ~\$0.005 – \$0.015 per card (`gemini-3.5-flash-lite` fingerprinting & set-verify, `gemini-4-hydrogen` extraction, no thinking).
+- **Balanced Profile** (Default): ~\$0.02 – \$0.06 per card (`gemini-4-hydrogen` across all stages, adaptive thinking on cursive/damaged cards, grounding enabled).
+- **Best Profile**: ~\$0.10 – \$0.25 per card (`gemini-4-neon` for set verification, transcription, and structuring; 2048 thinking tokens; self-consistency enabled).
 
 ---
 
@@ -238,7 +240,7 @@ All pricing verified as of 2026-10-14 against Google AI Studio Standard paid tie
 
 ### 7.1 Pre-Remediation vs. Certified Honest Baseline (`honest_v0`)
 
-| Metric Category | Metric | Contaminated Baseline<br>([`pre_remediation.json`](../../../../../../storage/emulated/10/AntiGravity/Workspaces/recipeboxer/evals/baselines/pre_remediation.json)) | Gate A Honest Baseline<br>([`honest_v0.json`](../../../../../../storage/emulated/10/AntiGravity/Workspaces/recipeboxer/evals/baselines/honest_v0.json)) | Gate B Honest Baseline<br>([`honest_v1.json`](../../../../../../storage/emulated/10/AntiGravity/Workspaces/recipeboxer/evals/baselines/honest_v1.json)) |
+| Metric Category | Metric | Contaminated Baseline<br>([`pre_remediation.json`](../evals/baselines/pre_remediation.json)) | Gate A Honest Baseline<br>([`honest_v0.json`](../evals/baselines/honest_v0.json)) | Gate B Honest Baseline<br>([`honest_v1.json`](../evals/baselines/honest_v1.json)) |
 |---|---|:---:|:---:|:---:|
 | **Integrity** | Status | **CONTAMINATED** (Cheats active) | **HONEST** (Cheats removed) | **HONEST** (Pipeline uplifted) |
 | **Grouping** | B-Cubed F1 | `1.0000` *(Fake)* | `0.8040` (T1 d01–d03) | `0.9791` (T1 d01–d03) / `0.8264` (d04) |
@@ -301,7 +303,7 @@ The two right-hand columns were measured on the antique manuscript set, which is
 - **Memorization Probe**: the model is prompted with the recipe title alone. A recipe whose completion overlaps the GT verbatim at or above the threshold (default 0.65) is flagged with `excluded_reason`, and the scorer then excludes it. For T3 the probe runs *after* the drafting step, because it needs verbatim.
 - **Ground Truth Construction**:
   - T3A: verbatim came from human volunteer transcriptions (trusted), and structured GT was drafted text-only by an independent model tier.
-  - **Modern T3: there are no human transcriptions.** Procedure: (1) `gemini-3.1-pro-preview`, a tier independent of the production Flash extractor, drafts per-face verbatim and structured GT from the images in one call, guided by the curator's private `draft_hint` (title and note; this matters for multi-recipe pages). The structured part is validated against the drafted verbatim (CER ≤ 0.15, with retries). (2) Run `memorization_probe`. (3) The user spot-checks **at least 20%** of the recipes against the images (`spotcheck --html-dir`), always including both `pairing_inferred` recipes and at least one multi-recipe page. Fix errors with a re-draft (`--force --limit`) or by hand-editing the decrypted GT in memory. (4) Then record the first T3 baseline.
+  - **Modern T3: there are no human transcriptions.** Procedure: (1) `gemini-4-neon` (Pro tier, independent of the production Flash extractor) drafts per-face verbatim and structured GT from the images in one call, guided by the curator's private `draft_hint` (title and note; this matters for multi-recipe pages). The structured part is validated against the drafted verbatim (CER ≤ 0.15, with retries). (2) Run `memorization_probe`. (3) The user spot-checks **at least 20%** of the recipes against the images (`spotcheck --html-dir`), always including both `pairing_inferred` recipes and at least one multi-recipe page. Fix errors with a re-draft (`--force --limit`) or by hand-editing the decrypted GT in memory. (4) Then record the first T3 baseline.
   - **Caveat**: image-drafted GT shares a model family with the SUT, so self-preference bias is possible. The 20% human spot-check is therefore mandatory for modern T3 and is not waivable like it was for T3A.
   - **Cost estimate**: 48 recipes × (~1.5k prompt tokens + 1–3 images at ~1.1k tokens each + ~1.5k output tokens + ~2k thinking tokens) ≈ $0.04–0.06 per recipe at $2 / $12 per MTok, about **$2–3** in total including retries. The memorization probe adds about $0.5–1.
   - **Commands** (maintainer, key exported, from the repo root):

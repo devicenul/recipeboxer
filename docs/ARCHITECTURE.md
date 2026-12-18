@@ -15,9 +15,9 @@ RecipeBoxer processes card collections through a two-phase architecture:
 ```mermaid
 flowchart TD
     subgraph Ingestion["1. Ingestion & Feature Extraction"]
-        Scan["Input Scan Images\n(Local, Upload, Cloud)"] --> PrepPix["Pixel Features\n(LAB, Ruling, Inks, Stains)\nrecipeboxer/vision/pixel_features.py"]
+        Scan["Input Scan Images\n(Local, Upload, Cloud)"] --> PrepPix["Pixel Features\n(LAB, Ruling, Inks, Stains, Ink Density)\nrecipeboxer/vision/pixel_features.py"]
         Scan --> PrepMeta["Capture Metadata\n(EXIF Timestamp, Device, Sort Index)\nrecipeboxer/ingestion/capture.py"]
-        Scan --> FP["Visual Fingerprint (LLM)\n(Script, Boundary Text, Markers)\nrecipeboxer/vision/fingerprint.py"]
+        Scan --> FP["Visual Fingerprint + Upfront OCR (LLM / Batch)\n(Script, Full Transcript, Category, Multi-Recipe)\nrecipeboxer/vision/fingerprint.py"]
         PrepPix --> FP
         PrepMeta --> FP
     end
@@ -26,17 +26,17 @@ flowchart TD
         FP --> DeckBg["DeckBackground Likelihood Ratios\n(Collection-relative background fit)\nrecipeboxer/correlation/background.py"]
         DeckBg --> PreFilter["All-Pairs Text Prefilter\n(Fitted 'pre' model over all ordered pairs)\nrecipeboxer/correlation/ranking.py"]
         PreFilter --> RankModel["Candidate Pool Ranking & Adaptive k\n(Fitted 'rank' model; k in [3, 10], p >= 0.02)\nrecipeboxer/correlation/ranking.py"]
-        RankModel --> SetVer["SetVerifier (LLM with Bounded Concurrency)\n(Primary & extension anchors; set_verify_v1/v2)\nrecipeboxer/correlation/semantic.py"]
+        RankModel --> SetVer["SetVerifier (Text-First + Multimodal Escalation / Batch)\n(Primary & extension anchors; set_verify_v1/v2)\nrecipeboxer/correlation/semantic.py"]
         SetVer --> LinkModel["Fitted Link / Single / Multi Models\n(calibration_default.json up3 bundle)\nrecipeboxer/correlation/linkmodel.py"]
-        LinkModel --> DomainGuard["Domain Support Guard & Strict Mode\n(OOD detection, link gates, GATE_CAP=0.02)\nrecipeboxer/correlation/guards.py"]
+        LinkModel --> DomainGuard["Domain Support Guard & Triage\n(OOD, link gates, is_likely_reject -> LIKELY_REJECT)\nrecipeboxer/correlation/guards.py"]
         DomainGuard --> PathCover["Global Optimization (Path Cover)\n(Hungarian matching on -log p + completeness prior)\nrecipeboxer/correlation/optimizer.py"]
         PathCover --> OrphanRescue["Orphan Rescue\n(Bounded pass for unclaimed title-less cards)\nrecipeboxer/correlation/engine.py"]
         OrphanRescue --> HITL{"HITL Review Barrier\n(p < review_threshold, conflict, degraded)\nrecipeboxer/agent/orchestrator.py"}
     end
 
     subgraph Extraction["3. Extraction Pipeline & Confidence"]
-        HITL -- "Approved Sequences" --> FacePrep["Prepare Faces\n(Deskew, crop, CLAHE variant, 1600px cap)\nrecipeboxer/extraction/image_prep.py"]
-        FacePrep --> Transcribe["Pass 1: Verbatim Transcription\n(Modality-routed, empty-retry)\nrecipeboxer/extraction/transcribe.py"]
+        HITL -- "Approved Sequences / CardRegions" --> FacePrep["Prepare Faces\n(BBox Crop, Deskew, CLAHE, 1600px cap)\nrecipeboxer/extraction/image_prep.py"]
+        FacePrep --> Transcribe["Pass 1: Verbatim Transcription\n(Or reuse clean upfront transcript)\nrecipeboxer/extraction/transcribe.py"]
         Transcribe --> Structure["Pass 2: Structure Schema v2\n(Sections, ingredients, steps, timings)\nrecipeboxer/extraction/structure.py"]
         Structure --> Repair["Validate & Repair Loop\n(Pydantic validation, max 2 retries)\nrecipeboxer/extraction/repair.py"]
         Repair --> Ground["Pass 3: Grounding Verifier\n(Fuzzy CER match vs transcript & OCR)\nrecipeboxer/extraction/grounding.py"]
@@ -65,8 +65,8 @@ All multimodal generative AI operations in RecipeBoxer are routed through a hard
                  ┌───────────────────────┴───────────────────────┐
                  │                                               │
   ┌──────────────┴──────────────┐                 ┌──────────────┴──────────────┐
-  │         GenAIClient         │                 │      ScriptedLLMClient      │
-  │     (Official SDK API)      │                 │  (Deterministic Test Double)│
+  │    GenAIClient / Batch      │                 │      ScriptedLLMClient      │
+  │ (generate & GeminiBatchRun) │                 │  (Deterministic Test Double)│
   └──────────────┬──────────────┘                 └─────────────────────────────┘
                  │
   ┌──────────────┴──────────────┐
@@ -255,11 +255,11 @@ Clean-break schema optimized for structured model outputs and front-end legibili
 ## 7. Prompt Registry & Versioning (`recipeboxer/prompts/`)
 
 Prompts are managed as isolated Markdown documents with standardized frontmatter and version hashes:
-- **Storage**: Located in [`recipeboxer/prompts/*.md`](../../../../../../storage/emulated/10/AntiGravity/Workspaces/recipeboxer/recipeboxer/prompts).
+- **Storage**: Located in [`recipeboxer/prompts/`](../recipeboxer/prompts).
 - **Registry Function**: `recipeboxer.prompts.get_prompt(prompt_id: str) -> PromptRecord` returns `PromptRecord(id, text, version)`.
 - **Version Hashes**: The version string is the short (8-hex) SHA-256 digest of the trimmed prompt text. This hash is embedded into recipe `Provenance` and `Transcript` objects, ensuring complete reproducibility of extraction runs.
 - **Active Prompts**:
-  - `fingerprint_v2.md`: Card layout, script descriptor, visible title, boundary lines, printed continuation cues.
+  - `fingerprint_v2.md`: Card layout, script descriptor, visible title, boundary lines, upfront `full_transcript`, `content_category` (non-recipe triage), `contains_multiple_recipes`, and printed continuation cues.
   - `set_verify_v1.md`: Set-level multi-card grouping, ordering, and quote extraction.
   - `transcribe_handwritten_v1.md`: Modality-routed cursive handwriting transcription.
   - `transcribe_typed_v1.md`: Typewritten card transcription.

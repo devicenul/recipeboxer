@@ -69,6 +69,24 @@ flowchart TD
 
 ---
 
+### 1.3 Phase 1: Grouping UX, Signals, Gemini 4, Batch API & Multi-Recipe Support (2026-12)
+
+Shipped across 4 waves + pre-eval wiring (`3c50ea8` on `main`):
+- **Wave 1 (HITL UX, Capture Signals & Non-Recipe Triage)**:
+  - Side-by-side zoomable `CandidateCompareModal` in HITL drawer, default filtering of already-grouped/approved/rejected cards with 1-click toggles, and auto-detach on candidate reassignment.
+  - Fixed inverted `capture_gap` prior in `background.py` (EXIF-only), guaranteed EXIF-ordered forward neighbor retention in `ranking.py`, and added opt-in `ScanOrderMode` (`unordered`, `sequential`, `split_stack`, `split_stack_reversed`).
+  - Added deterministic `ink_density` blank-card detection, `content_category` / `is_likely_reject()` gating (`LIKELY_REJECT` proposals & drawer footer), and enriched `/api/hitl/candidates`.
+- **Wave 2 (Gemini 4 Model Upgrade & Batch Pricing)**: Upgraded defaults to `gemini-4-hydrogen` (Flash tier) and `gemini-4-neon` (Pro tier) across `config.py`, `pricing.toml` (with `batch_discount = 0.5`), and frontend settings/launchers.
+- **Wave 3 (Upfront Unified OCR & Gemini Batch API)**:
+  - Added `full_transcript` / `illegible_spans` / `ocr_confidence` to `fingerprint_v2`, full-text deterministic `content_xref` / `step_continuity`, two-tier text-first `SetVerifier` with multimodal escalation, and Stage 5 clean-transcript reuse.
+  - Implemented `GeminiBatchRunner` (`client.aio.batches` + File API JSONL upload), `LLMClient.generate_batch()`, 0.5× batch pricing + pre-submission `BudgetGuard`, SQLite `batch_jobs` tracking, `--batch` CLI/eval flag, and Stage 2/3 batch wiring.
+- **Wave 4 & Repo Hygiene (Multi-Recipe Pages, Statics, Docs)**:
+  - Added `CardRegion` (`bbox`) cropping in `image_prep.py` / `ExtractionPipeline`, HITL `MultiRecipeSplitModal`, cropped-region embedding across PDF/DOCX/Google Docs/Paprika, Obsidian `source_regions` + shared wikilinks, and PDF XObject SHA-256 deduplication.
+  - Untracked compiled SPA assets (`recipeboxer/api/static/` now built on demand by `setup.*`/`build.*`), added `sut_boot.py` macOS `realpath` + system read roots, and rewrote `README.md` / `CONTRIBUTING.md` around user journeys.
+  - Recorded first modern-T3 batch diagnostic run (`evals/reports/phase1_t3_batch/`, 50 cards, 200 calls, 46 recipes, `$3.16` total: Batch Stages 2–3 at 0.5×, Realtime Stage 5 at 1.0×).
+
+---
+
 ## 2. Gate B Certification & Done Criteria
 
 **Gate B** marked the completion of the post-uplift evaluation and pipeline hardening phase. All four non-negotiable Gate B done criteria were certified:
@@ -86,10 +104,13 @@ The following backlog tracks remaining engineering work across quality, extracti
 
 | Priority | Track | Item | Description | Target Milestone |
 |:---:|---|---|---|:---:|
-| **P1** | **Quality** | **d04 Same-Stock False Split Reduction** | Lower false-split rate on large homogeneous decks (`d04` false split `0.5664` where SetVerifier rejects true back $\rightarrow$ next-front links). | Sprint 1 |
-| **P1** | **Evals** | **Modern T3 (1900s+): draft text GT, then baseline** | ~~Curate + import~~ done (WP-T3M/WP-T3I, 2026-10-16: 50 images, 48 scored groups, grouping GT encrypted; structured/verbatim GT `pending_draft`). **Next, when quota allows:** draft verbatim + structured GT from the images (`draft_structured --from-images`, gemini-3.1-pro-preview, ~$2–3), then `memorization_probe`, a ≥20% user spot-check (`spotcheck`), and the first modern-T3 baseline run (harness + scorer). Until then T3 scores grouping only; extraction is N/A. | Sprint 1 |
+| **P1** | **Phase 2 / Cost** | **Skip `LIKELY_REJECT` under `auto_approve=True`** | In `orchestrator.py`, route `recommended_action == "LIKELY_REJECT"` proposals to `unassigned_image_ids` instead of Stage 5 extraction during headless/`auto_approve` runs (eliminates ~20% wasted Stage 5 spend on ads/letters/lists seen in `phase1_t3_batch`). | Phase 2 |
+| **P1** | **Phase 2 / Cost** | **Batch Stage 5 & Tune Transcript Reuse / Thinking** | Route Stage 5 `TRANSCRIBE` and `STRUCTURE` through `generate_batch()`, serialize `is_batch` in `ledger.json` call records, tune upfront transcript reuse (`ocr_confidence` / `[illegible]`), and calibrate `gemini-4-hydrogen` thinking budget. | Phase 2 |
+| **P1** | **Phase 2 / Grouping** | **Auto-Split Multi-Recipe Pages in Headless Mode** | Auto-materialize `proposed_regions` for `contains_multiple_recipes` pages in headless/`auto_approve` runs (building on Wave 4's manual `CardRegion` + `MultiRecipeSplitModal` infrastructure). | Phase 2 |
+| **P1** | **Quality** | **d04 Same-Stock False Split Reduction** | Lower false-split rate on large homogeneous decks (`d04` false split `0.5664` where SetVerifier rejects true back $\rightarrow$ next-front links). Evaluate Wave 1–3 impact on `d04` in batch mode. | Sprint 1 |
+| **P1** | **Evals** | **Modern T3 (1900s+): draft text GT, then baseline** | ~~Curate + import~~ done (WP-T3M/WP-T3I, 2026-10-16: 50 images, 48 scored groups, grouping GT encrypted; structured/verbatim GT `pending_draft`). **Next, when quota allows:** draft verbatim + structured GT from the images (`draft_structured --from-images`, `gemini-4-neon`, ~$2–3), then `memorization_probe`, a ≥20% user spot-check (`spotcheck`), and the first modern-T3 baseline run (harness + scorer). Until then T3 scores grouping only; extraction is N/A. | Sprint 1 |
 | **P2** | **Reliability** | **`INVALID_RESPONSE` Resiliency** | Handle rare model empty/whitespace responses (`INVALID_RESPONSE`) that survive the WP-UP4 retries. | Sprint 2 |
-| **P2** | **Product** | **Multi-recipe images** | Real collections include pages/cards carrying several recipes (modern T3: 18 of 48 groups share an image). The scorer supports this, but production grouping assigns each image to exactly one recipe (WAVE5 contract §2) - add detection + splitting of multiple recipes per image in grouping, extraction and the HITL UI. | Sprint 2 |
+| **P2** | **Product** | ~~**Multi-recipe images**~~ *(Phase 1 manual done; Phase 2 auto-split)* | Wave 4 delivered `CardRegion` (`bbox`) cropping, `MultiRecipeSplitModal`, fingerprint `contains_multiple_recipes` flagging, cropped exports, and PDF XObject dedup. Headless auto-splitting moves to Phase 2 above. | Phase 1 / 2 |
 | **P4** | **Extraction (optional)** | **Antique manuscript handling (archived T3A)** | Optional low-priority use case: title CER / paleography / calibration on 17th-century manuscripts (T3A title CER `0.4840` matched / `0.5665` e2e, `ece_all` `0.2844`). Out of product scope (1900s+). | Backlog |
 | **P2** | **Test Hygiene** | ~~**Platform & Environmental Test Failures**~~ | **Done (WP-CI2, 2026-10-16)**: the 14 known failures plus the CI-only vault/font failures are fixed (see 3.1.4). | Sprint 2 |
 | **P3** | **Architecture** | **CardForge Standalone Repository Split** | Split `cardforge/` out of the mono-repo into its own independent repository (`recipeboxer/cardforge`) per Decision D8. | Sprint 3 |

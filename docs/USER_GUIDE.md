@@ -51,11 +51,15 @@ RecipeBoxer provides three pre-configured **Quality Profiles** balancing speed, 
 
 | Profile | Target Modalities | Models Used | Thinking Budget | Grounding & Checks | Estimated Cost / Card |
 |---|---|---|:---:|:---:|:---:|
-| **Economy** | Clear typewriting, magazine clippings, printed cards | Flash-Lite for fingerprinting & grouping; Flash for extraction | Off (0 tokens) | Off | **~\$0.005 – \$0.015** |
-| **Balanced**<br>*(Default)* | General collections, mixed handwriting, aged index cards | Flash across all stages | Adaptive (-1)<br>*(Engaged on cursive & damaged cards)* | Full grounding enabled | **~\$0.02 – \$0.05** |
-| **Best** | Difficult or faded cursive, damaged cards, multi-generational heirlooms | Flash fingerprinting; **Pro models** for set verification, transcription, structuring, and repair | Extended (2,048 tokens) | Full grounding + secondary self-consistency | **~\$0.10 – \$0.25** |
+| **Economy** | Clear typewriting, magazine clippings, printed cards | `gemini-3.5-flash-lite` for fingerprinting & grouping; `gemini-4-hydrogen` for extraction | Off (0 tokens) | Off | **~\$0.005 – \$0.015** |
+| **Balanced**<br>*(Default)* | General collections, mixed handwriting, aged index cards | `gemini-4-hydrogen` across all stages (`gemini-4-neon` judge) | Adaptive (-1)<br>*(Engaged on cursive & damaged cards)* | Full grounding enabled | **~\$0.02 – \$0.06** |
+| **Best** | Difficult or faded cursive, damaged cards, multi-generational heirlooms | `gemini-4-hydrogen` fingerprinting; **`gemini-4-neon`** (Pro tier) for set verification, transcription, structuring, and repair | Extended (2,048 tokens) | Full grounding + secondary self-consistency | **~\$0.10 – \$0.25** |
 
-*(Note: Costs above are approximate estimates calculated from Standard paid-tier token rates in `recipeboxer/data/pricing.toml`. Actual cost depends on image resolution, card text density, and retry rounds).*
+*(Note: Costs above are approximate estimates calculated from Standard paid-tier token rates in `recipeboxer/data/pricing.toml`. Actual cost depends on image resolution, card text density, and retry rounds. Enabling **Background Batch Mode** (`--batch`) applies a **50% Gemini Batch API discount** on batch-enabled stages (`FINGERPRINT` and `SET_VERIFY`).)*
+
+### Scan Order & Background Batch Options (Ingestion)
+- **Background Batch Mode (`--batch` / "Save 50%" toggle)**: Submits independent Stage 2 & Stage 3 jobs via the Gemini Batch API for a **50% cost reduction** with asynchronous background turnaround (recommended for large boxes or headless CLI runs).
+- **Scan Order Mode**: Defaults to `Unordered` (safe for mixed/shuffled folders). For ordered camera rolls or duplex scanners, select `Sequential (Front → Back)`, `Split Stack (All Fronts, then Backs)`, or `Split Stack Reversed (Flip Stack)` in the Ingestion configuration panel.
 
 ### When to Use Which Profile
 - Choose **Economy** if you are processing clean, printed newspaper clippings or modern recipe cards and wish to minimize API costs.
@@ -154,8 +158,10 @@ The review queue is fully keyboard-navigable:
 
 *(Input focus trapping guarantees that pressing these keys while typing recipe notes or ingredient text will never trigger review actions).*
 
-### 6.2 Sequence Reordering
-For recipes spanning 3 or more cards, the review interface displays drag-and-drop sequence tiles (`Part 1 of 3`, `Part 2 of 3`, `Part 3 of 3`). Drag tiles horizontally to adjust reading order before approving.
+### 6.2 Sequence Reordering, Candidate Zoom & Multi-Recipe Splitting
+- **Sequence Reordering**: For recipes spanning 3 or more cards, the review interface displays drag-and-drop sequence tiles (`Part 1 of 3`, `Part 2 of 3`, `Part 3 of 3`). Drag tiles horizontally to adjust reading order before approving.
+- **Candidate Drawer Filtering & Side-by-Side Zoom**: By default, the Candidate Drawer hides cards already assigned to other multi-card groups, approved recipes, or rejected cards (toggleable in 1 click from the drawer header), and demotes `LIKELY_REJECT` non-recipe/blank cards into a collapsible footer. Click any candidate thumbnail (or its zoom button) to open the full zoom/pan/rotate comparison modal next to the current anchor card.
+- **Splitting Multi-Recipe Pages**: If a book or magazine page contains multiple recipes, click **Split Page** to open the crop-region overlay (`MultiRecipeSplitModal`), define 2+ recipe bounding boxes with optional titles/presets, and break them into separate proposals—exporters automatically crop each recipe's region cleanly.
 
 ---
 

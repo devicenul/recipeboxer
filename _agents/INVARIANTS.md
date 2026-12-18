@@ -89,13 +89,14 @@ The Human-in-the-Loop review transition at Stage 4 must pause the background pip
 5. **Ordered Sequence Approvals ("Part 1 ... N")**:
    - Recipe card sequences are represented canonically as `CardSequenceApproval.ordered_card_ids: List[str]` (`CardPairApproval` retained as alias).
    - Cards are indexed ordinally as Part 1 (`ordered_card_ids[0]`), Part 2 (`ordered_card_ids[1]`), ..., Part N. The backend multimodal extraction pipeline transcribes card images in strict positional sequence order and merges them into a single coherent `RecipeSchema`. Single-sided cards are represented as single-element sequences (`len(ordered_card_ids) == 1`).
+   - Multi-recipe pages (`CardRegion` with distinct `region_id` / normalized `bbox`) may share a `parent_card_id` across distinct recipes, while duplicate whole-card approvals without distinct regions are rejected/deduplicated.
 
 ---
 
 ## 4. Invariant 4: Vite SPA Static Bundle Contract & API Catch-All Fallback
 
 ### Rule
-The frontend single-page application must compile directly into `recipeboxer/api/static`, and FastAPI routing must prevent missing API endpoints from returning HTML error responses.
+The frontend single-page application compiles directly into `recipeboxer/api/static/` (gitignored and built on demand by `setup.*` / `build.*`, or `cd frontend && npm run build`), and FastAPI routing must prevent missing API endpoints from returning HTML error responses.
 
 ### Technical Specifications
 1. **Compilation Target**:
