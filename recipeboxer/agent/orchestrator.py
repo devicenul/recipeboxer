@@ -947,6 +947,13 @@ class RecipeBoxerAgent:
                         return
 
                     approval_regions = _coerce_approval_regions(approval)
+                    extract_kwargs: Dict[str, Any] = {
+                        "front_fp": ordered_fps[0] if ordered_fps else None,
+                        "back_fp": ordered_fps[1] if len(ordered_fps) > 1 else None,
+                        "ordered_fps": ordered_fps,
+                    }
+                    if approval_regions:
+                        extract_kwargs["card_regions"] = approval_regions
 
                     async with sem:
                         if session.is_cancelled:
@@ -954,10 +961,7 @@ class RecipeBoxerAgent:
                         try:
                             recipe = await self._extract_single_recipe(
                                 session,
-                                front_fp=ordered_fps[0] if ordered_fps else None,
-                                back_fp=ordered_fps[1] if len(ordered_fps) > 1 else None,
-                                ordered_fps=ordered_fps,
-                                card_regions=approval_regions or None,
+                                **extract_kwargs,
                             )
                             if recipe:
                                 recipe.card_ids = ordered_card_ids if ordered_card_ids else [fp.card_id for fp in ordered_fps]
@@ -1045,10 +1049,7 @@ class RecipeBoxerAgent:
                             try:
                                 recipe = await self._extract_single_recipe(
                                     session,
-                                    front_fp=ordered_fps[0] if ordered_fps else None,
-                                    back_fp=ordered_fps[1] if len(ordered_fps) > 1 else None,
-                                    ordered_fps=ordered_fps,
-                                    card_regions=approval_regions or None,
+                                    **extract_kwargs,
                                 )
                                 if recipe:
                                     recipe.card_ids = ordered_card_ids if ordered_card_ids else [fp.card_id for fp in ordered_fps]
