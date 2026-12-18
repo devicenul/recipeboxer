@@ -243,6 +243,28 @@ class LLMClient(ABC):
         """Executes an LLM request asynchronously and returns a typed response."""
         ...
 
+    async def generate_batch(
+        self,
+        requests: Sequence[LLMRequest],
+        *,
+        max_concurrency: Optional[int] = None,
+    ) -> List[LLMResponse[Any]]:
+        """Executes a batch of LLM requests with bounded realtime concurrency fallback."""
+        if not requests:
+            return []
+        limit = max_concurrency if max_concurrency is not None else getattr(self, "max_concurrency", None)
+        try:
+            bound = max(1, int(limit)) if limit is not None else 8
+        except (TypeError, ValueError):
+            bound = 8
+        sem = asyncio.Semaphore(bound)
+
+        async def _run_one(req: LLMRequest) -> LLMResponse[Any]:
+            async with sem:
+                return await self.generate(req)
+
+        return list(await asyncio.gather(*(_run_one(r) for r in requests)))
+
 
 class UsageRecord(BaseModel):
     """Recorded entry in the token ledger."""
@@ -253,6 +275,7 @@ class UsageRecord(BaseModel):
     latency_ms: float
     request_fingerprint: str = ""
     attempts: int = 1
+    is_batch: bool = False
     timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
@@ -270,6 +293,7 @@ class UsageLedger(Protocol):
         request_fingerprint: Optional[str] = None,
         attempts: int = 1,
         metadata: Optional[Dict[str, Any]] = None,
+        is_batch: bool = False,
     ) -> None:
         ...
 
@@ -291,8 +315,10 @@ class InMemoryUsageLedger:
         request_fingerprint: Optional[str] = None,
         attempts: int = 1,
         metadata: Optional[Dict[str, Any]] = None,
+        is_batch: bool = False,
     ) -> None:
         stage_str = stage.value if isinstance(stage, Enum) else str(stage)
+        eff_is_batch = bool(is_batch or (metadata or {}).get("is_batch", False))
         record = UsageRecord(
             stage=stage_str,
             model=model,
@@ -300,6 +326,7 @@ class InMemoryUsageLedger:
             latency_ms=latency_ms,
             request_fingerprint=request_fingerprint or "",
             attempts=attempts,
+            is_batch=eff_is_batch,
             metadata=metadata or {},
         )
         self._records.append(record)
@@ -517,6 +544,121 @@ def describe_exception(exc: BaseException) -> str:
         text += " (cause: " + "; ".join(_one(c) for c in chain[1:]) + ")"
     return text[:600]
 
+def build_generate_config(request: LLMRequest) -> Any:
+    """Builds a google-genai GenerateContentConfig from an LLMRequest."""
+    from google.genai import types
+
+    config_kwargs: Dict[str, Any] = {}
+    if request.system_instruction:
+        config_kwargs["system_instruction"] = request.system_instruction
+    if request.temperature is not None:
+        config_kwargs["temperature"] = float(request.temperature)
+    if request.max_output_tokens is not None:
+        config_kwargs["max_output_tokens"] = int(request.max_output_tokens)
+    if request.thinking_budget is not None:
+        config_kwargs["thinking_config"] = types.ThinkingConfig(
+            thinking_budget=int(request.thinking_budget)
+        )
+    if request.response_model is not None:
+        config_kwargs["response_mime_type"] = "application/json"
+        config_kwargs["response_schema"] = request.response_model
+    return types.GenerateContentConfig(**config_kwargs)
+
+
+def build_sdk_contents(request: LLMRequest) -> List[Any]:
+    """Converts LLMRequest parts into google-genai SDK Part objects."""
+    from google.genai import types
+
+    sdk_contents: List[Any] = []
+    for part in request.parts:
+        if isinstance(part, TextPart):
+            sdk_contents.append(types.Part.from_text(text=part.text))
+        elif isinstance(part, ImagePart):
+            sniffed_mime = part.get_sniffed_mime_type()
+            sdk_contents.append(
+                types.Part.from_bytes(data=part.data, mime_type=sniffed_mime)
+            )
+    return sdk_contents
+
+
+def extract_usage_tokens(raw_response: Any) -> UsageTokens:
+    """Extracts UsageTokens from a GenerateContentResponse (object or dict)."""
+    usage = UsageTokens()
+    usage_meta = (
+        raw_response.get("usageMetadata") or raw_response.get("usage_metadata")
+        if isinstance(raw_response, dict)
+        else getattr(raw_response, "usage_metadata", None)
+    )
+    if usage_meta is None:
+        return usage
+    if isinstance(usage_meta, dict):
+        usage.input_tokens = int(usage_meta.get("promptTokenCount") or usage_meta.get("prompt_token_count") or 0)
+        usage.output_tokens = int(usage_meta.get("candidatesTokenCount") or usage_meta.get("candidates_token_count") or 0)
+        usage.thinking_tokens = int(usage_meta.get("thoughtsTokenCount") or usage_meta.get("thoughts_token_count") or 0)
+        total = usage_meta.get("totalTokenCount") or usage_meta.get("total_token_count")
+        usage.total_tokens = int(total) if total else (
+            usage.input_tokens + usage.output_tokens + usage.thinking_tokens
+        )
+    else:
+        usage.input_tokens = getattr(usage_meta, "prompt_token_count", 0) or 0
+        usage.output_tokens = getattr(usage_meta, "candidates_token_count", 0) or 0
+        usage.thinking_tokens = getattr(usage_meta, "thoughts_token_count", 0) or 0
+        usage.total_tokens = getattr(usage_meta, "total_token_count", 0) or (
+            usage.input_tokens + usage.output_tokens + usage.thinking_tokens
+        )
+    return usage
+
+
+def extract_finish_reason(raw_response: Any) -> Optional[str]:
+    """Extracts finish_reason string from a GenerateContentResponse."""
+    cands = (
+        raw_response.get("candidates")
+        if isinstance(raw_response, dict)
+        else getattr(raw_response, "candidates", None)
+    )
+    if not cands:
+        return None
+    cand = cands[0]
+    fr = cand.get("finishReason") or cand.get("finish_reason") if isinstance(cand, dict) else getattr(cand, "finish_reason", None)
+    if not fr:
+        return "STOP"
+    return fr.value if hasattr(fr, "value") else str(fr)
+
+
+def extract_raw_text(raw_response: Any) -> str:
+    """Extracts non-thought response text from a GenerateContentResponse."""
+    if isinstance(raw_response, dict):
+        if isinstance(raw_response.get("text"), str) and raw_response["text"]:
+            return raw_response["text"]
+        cands = raw_response.get("candidates") or []
+        if cands:
+            parts = ((cands[0].get("content") or {}).get("parts") or [])
+            non_thought = [p["text"] for p in parts if p.get("text") and not p.get("thought", False)]
+            if non_thought:
+                return "".join(non_thought)
+            return "".join(p["text"] for p in parts if p.get("text"))
+        return ""
+
+    raw_text = ""
+    try:
+        raw_text = raw_response.text or ""
+    except Exception:
+        pass
+    if not raw_text and getattr(raw_response, "candidates", None):
+        c0 = raw_response.candidates[0]
+        if getattr(c0, "content", None) and getattr(c0.content, "parts", None):
+            non_thought_parts = [
+                p.text for p in c0.content.parts
+                if getattr(p, "text", None) and not getattr(p, "thought", False)
+            ]
+            if non_thought_parts:
+                raw_text = "".join(non_thought_parts)
+            else:
+                all_parts = [p.text for p in c0.content.parts if getattr(p, "text", None)]
+                raw_text = "".join(all_parts)
+    return raw_text
+
+
 class GenAIClient(LLMClient):
     """Production LLM client utilizing the official google-genai SDK (client.aio.models).
 
@@ -543,17 +685,26 @@ class GenAIClient(LLMClient):
         max_concurrency: Optional[int] = None,
         rpm_limit: Optional[int] = None,
         retry_delay_base: Optional[float] = None,
+        use_batch_api: Optional[bool] = None,
+        batch_runner: Optional[Any] = None,
+        on_job_created: Optional[Any] = None,
     ) -> None:
         self.settings = settings or get_settings()
         self.api_key = api_key or self.settings.gemini_api_key
         self.ledger = ledger
         self.guard = guard
 
-
         self.max_retries = max_retries if max_retries is not None else self.settings.llm_max_retries
         self.max_concurrency = max_concurrency if max_concurrency is not None else self.settings.llm_max_concurrency
         self.rpm_limit = rpm_limit if rpm_limit is not None else self.settings.llm_rpm_limit
         self.retry_delay_base = retry_delay_base if retry_delay_base is not None else 1.0
+        self.use_batch_api: bool = (
+            bool(use_batch_api)
+            if use_batch_api is not None
+            else bool(getattr(self.settings, "use_batch_api", False))
+        )
+        self._batch_runner = batch_runner
+        self._on_job_created = on_job_created
 
         self._semaphore = asyncio.Semaphore(self.max_concurrency)
         self._rate_limiter = AsyncTokenBucket(self.rpm_limit)
@@ -564,6 +715,51 @@ class GenAIClient(LLMClient):
             from google import genai
 
             self._client = genai.Client(api_key=self.api_key)
+
+    async def generate_batch(
+        self,
+        requests: Sequence[LLMRequest],
+        *,
+        max_concurrency: Optional[int] = None,
+        on_job_created: Optional[Any] = None,
+    ) -> List[LLMResponse[Any]]:
+        """Executes requests via GeminiBatchRunner when use_batch_api=True, else bounded realtime concurrency."""
+        if not requests:
+            return []
+        if not self.use_batch_api:
+            return await super().generate_batch(requests, max_concurrency=max_concurrency)
+
+        eff_guard = self.guard
+        if eff_guard is None and hasattr(self.ledger, "guard"):
+            eff_guard = getattr(self.ledger, "guard", None)
+        if eff_guard is not None and self.ledger is not None and hasattr(eff_guard, "check_before_batch"):
+            from recipeboxer.ai.cost import estimate_batch_cost
+
+            prices = getattr(self.ledger, "prices", None)
+            est_usd = estimate_batch_cost(requests, prices) if prices is not None else 0.0
+            eff_guard.check_before_batch(
+                self.ledger,
+                est_usd=est_usd,
+                models=[r.model for r in requests],
+                n_requests=len(requests),
+            )
+
+        runner = self._batch_runner
+        if runner is None:
+            from recipeboxer.ai.batch import GeminiBatchRunner
+
+            runner = GeminiBatchRunner(
+                self._client,
+                ledger=self.ledger,
+                guard=eff_guard,
+                on_job_created=self._on_job_created,
+            )
+            self._batch_runner = runner
+
+        return await runner.run_batch(
+            requests,
+            on_job_created=on_job_created if on_job_created is not None else self._on_job_created,
+        )
 
     async def list_available_models(self) -> List[str]:
         """Lists available Gemini models for startup validation."""
@@ -585,42 +781,13 @@ class GenAIClient(LLMClient):
 
     async def generate(self, request: LLMRequest) -> LLMResponse[Any]:
         """Executes a multimodal generation request with retries, timeout, and schema validation."""
-        from google.genai import types
-
         # Determine effective timeout
         timeout_s = request.timeout_s
         if timeout_s is None:
             timeout_s = self.settings.get_stage_timeout(request.stage)
 
-        # Build GenerateContentConfig
-        config_kwargs: Dict[str, Any] = {}
-        if request.system_instruction:
-            config_kwargs["system_instruction"] = request.system_instruction
-        if request.temperature is not None:
-            config_kwargs["temperature"] = float(request.temperature)
-        if request.max_output_tokens is not None:
-            config_kwargs["max_output_tokens"] = int(request.max_output_tokens)
-        if request.thinking_budget is not None:
-            config_kwargs["thinking_config"] = types.ThinkingConfig(
-                thinking_budget=int(request.thinking_budget)
-            )
-
-        if request.response_model is not None:
-            config_kwargs["response_mime_type"] = "application/json"
-            config_kwargs["response_schema"] = request.response_model
-
-        config = types.GenerateContentConfig(**config_kwargs)
-
-        # Convert parts to SDK Part representations
-        sdk_contents: List[Any] = []
-        for part in request.parts:
-            if isinstance(part, TextPart):
-                sdk_contents.append(types.Part.from_text(text=part.text))
-            elif isinstance(part, ImagePart):
-                sniffed_mime = part.get_sniffed_mime_type()
-                sdk_contents.append(
-                    types.Part.from_bytes(data=part.data, mime_type=sniffed_mime)
-                )
+        config = build_generate_config(request)
+        sdk_contents = build_sdk_contents(request)
 
         # Retry loop with jittered backoff
         attempts = 0
@@ -665,43 +832,9 @@ class GenAIClient(LLMClient):
 
                 latency_ms = (time.monotonic() - start_time) * 1000.0
 
-                # Extract token usage
-                usage = UsageTokens()
-                usage_meta = getattr(raw_response, "usage_metadata", None)
-                if usage_meta is not None:
-                    usage.input_tokens = getattr(usage_meta, "prompt_token_count", 0) or 0
-                    usage.output_tokens = getattr(usage_meta, "candidates_token_count", 0) or 0
-                    usage.thinking_tokens = getattr(usage_meta, "thoughts_token_count", 0) or 0
-                    usage.total_tokens = getattr(usage_meta, "total_token_count", 0) or (
-                        usage.input_tokens + usage.output_tokens + usage.thinking_tokens
-                    )
-
-                # Extract finish reason
-                finish_reason = None
-                if getattr(raw_response, "candidates", None):
-                    cand = raw_response.candidates[0]
-                    fr = getattr(cand, "finish_reason", None)
-                    finish_reason = fr.value if hasattr(fr, "value") else str(fr) if fr else "STOP"
-
-                # Extract raw response text (separating thoughts from output)
-                raw_text = ""
-                try:
-                    raw_text = raw_response.text or ""
-                except Exception:
-                    pass
-
-                if not raw_text and getattr(raw_response, "candidates", None):
-                    c0 = raw_response.candidates[0]
-                    if getattr(c0, "content", None) and getattr(c0.content, "parts", None):
-                        non_thought_parts = [
-                            p.text for p in c0.content.parts
-                            if getattr(p, "text", None) and not getattr(p, "thought", False)
-                        ]
-                        if non_thought_parts:
-                            raw_text = "".join(non_thought_parts)
-                        else:
-                            all_parts = [p.text for p in c0.content.parts if getattr(p, "text", None)]
-                            raw_text = "".join(all_parts)
+                usage = extract_usage_tokens(raw_response)
+                finish_reason = extract_finish_reason(raw_response)
+                raw_text = extract_raw_text(raw_response)
 
                 # Structured response validation
                 parsed = None

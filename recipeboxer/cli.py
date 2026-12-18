@@ -119,6 +119,12 @@ def create_analyze_parser() -> argparse.ArgumentParser:
         help="Maximum number of LLM generation calls allowed (WP-B1, WP-B3)",
     )
     parser.add_argument(
+        "--batch",
+        action="store_true",
+        default=False,
+        help="Use Gemini Batch API (50%% cost discount) instead of realtime concurrent calls",
+    )
+    parser.add_argument(
         "-c",
         "--concurrency",
         type=int,
@@ -175,6 +181,7 @@ def main(args: Optional[List[str]] = None) -> int:
                     image_sets=parsed_analyze.image_sets,
                     budget_usd=parsed_analyze.budget_usd,
                     max_calls=parsed_analyze.max_calls,
+                    use_batch_api=parsed_analyze.batch,
                 )
             )
 

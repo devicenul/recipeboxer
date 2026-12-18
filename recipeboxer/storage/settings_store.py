@@ -100,6 +100,10 @@ class UserSettings(BaseModel):
         default=False,
         description="Toggle embedding-based semantic retrieval and pairing",
     )
+    use_batch_api: bool = Field(
+        default=False,
+        description="Use Gemini Batch API (50% cost discount, async job polling) for batchable pipeline stages",
+    )
     api_key: Optional[str] = Field(
         default=None,
         description="Fallback storage for Gemini API key when OS keyring is unavailable",
@@ -344,6 +348,7 @@ class SettingsStore:
                 "rpm_limit": self._settings.rpm_limit,
                 "extra_effort": self._settings.extra_effort,
                 "embeddings_enabled": self._settings.embeddings_enabled,
+                "use_batch_api": self._settings.use_batch_api,
                 "has_api_key": self.has_api_key(),
                 "key_source": self.get_key_source(),
             }

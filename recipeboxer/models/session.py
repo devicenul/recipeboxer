@@ -312,3 +312,7 @@ class IngestionConfig(BaseModel):
         default="parallel",
         description="Ingestion mode ('parallel' or 'slow-batch')",
     )
+    use_batch_api: bool = Field(
+        default=False,
+        description="Use Gemini Batch API (50% cost discount) instead of realtime concurrent calls",
+    )

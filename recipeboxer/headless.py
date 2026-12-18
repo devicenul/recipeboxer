@@ -245,6 +245,7 @@ async def run_headless_analysis(
     settings: Optional[Settings] = None,
     budget_usd: Optional[float] = None,
     max_calls: Optional[int] = None,
+    use_batch_api: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """Executes the full RecipeBoxer digitization pipeline headlessly.
 
@@ -267,6 +268,13 @@ async def run_headless_analysis(
         raise FileNotFoundError(f"Input directory does not exist: {input_path}")
 
     eff_settings = settings or get_settings()
+    eff_use_batch = (
+        bool(use_batch_api)
+        if use_batch_api is not None
+        else bool(getattr(eff_settings, "use_batch_api", False))
+    )
+    if use_batch_api is not None and hasattr(eff_settings, "model_copy"):
+        eff_settings = eff_settings.model_copy(update={"use_batch_api": eff_use_batch})
 
     # Load PriceTable and configure CostLedger with BudgetGuard
     price_path = getattr(eff_settings, "pricing_path", None)
@@ -299,6 +307,7 @@ async def run_headless_analysis(
         "profile": profile,
         "spend_cap_usd": eff_cap_usd,
         "max_calls": eff_max_calls,
+        "use_batch_api": eff_use_batch,
     }
 
     from recipeboxer.storage.cache import FingerprintCache
@@ -361,7 +370,12 @@ async def run_headless_analysis(
             agent_kwargs["recipe_extractor"] = injected_client
     elif has_key:
         from recipeboxer.ai.client import GenAIClient
-        prod_client = GenAIClient(ledger=ledger, guard=guard, settings=eff_settings)
+        prod_client = GenAIClient(
+            ledger=ledger,
+            guard=guard,
+            settings=eff_settings,
+            use_batch_api=eff_use_batch,
+        )
         vis_extractor = GeminiVisualExtractor(
             llm_client=prod_client,
             model_name=eff_settings.get_stage_model(LLMStage.FINGERPRINT),
