@@ -119,33 +119,39 @@ def _install_anti_cheat_audit_hook(
     real_home = os.path.expanduser("~")
 
     # Interpreter-owned locations (venv / stdlib / site-packages / pycache) and the SUT package itself.
-    interp_roots: List[str] = []
-    seen_interp: set[str] = set()
+    def _expand_roots(items: Sequence[Optional[str]]) -> List[str]:
+        out: List[str] = []
+        seen: set[str] = set()
+        for raw in items:
+            if not raw:
+                continue
+            for cand in (_norm(raw), _norm(os.path.realpath(raw))):
+                if cand and cand not in seen:
+                    seen.add(cand)
+                    out.append(cand)
+        return out
 
-    def _add_interp(raw: Optional[str]) -> None:
-        if not raw:
-            return
-        for cand in (_norm(raw), _norm(os.path.realpath(raw))):
-            if cand and cand not in seen_interp:
-                seen_interp.add(cand)
-                interp_roots.append(cand)
+    interp_candidates: List[Optional[str]] = [
+        sys.prefix,
+        sys.base_prefix,
+        sys.exec_prefix,
+        sys.base_exec_prefix,
+        getattr(sys, "pycache_prefix", None),
+        _package_dir(),
+    ]
+    interp_roots = _expand_roots(interp_candidates)
 
-    for p in {sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix}:
-        _add_interp(p)
-    if getattr(sys, "pycache_prefix", None):
-        _add_interp(sys.pycache_prefix)  # type: ignore[arg-type]
-    _add_interp(_package_dir())
-
-    denies: List[str] = [_norm(d) for d in deny_roots if d]
+    deny_candidates: List[Optional[str]] = [d for d in deny_roots if d]
     # Always deny the project cache tree of the *current* HOME (defense in depth when HOME is not private).
     if real_home and real_home not in ("~", "/"):
-        denies.append(_norm(os.path.join(real_home, ".cache", "projects")))
+        deny_candidates.append(os.path.join(real_home, ".cache", "projects"))
+    denies: List[str] = _expand_roots(deny_candidates)
 
     allows: List[str] = []
     if strict:
-        allows = interp_roots + [_norm(cwd)] + [_norm(a) for a in allow_roots if a]
-        allows += list(SYSTEM_READ_ROOTS)
-    listdir_ok = {_norm(p) for p in sys.path if p}
+        allow_candidates: List[Optional[str]] = [cwd] + [a for a in allow_roots if a]
+        allows = _expand_roots(interp_roots + allow_candidates + list(SYSTEM_READ_ROOTS))
+    listdir_ok = set(_expand_roots([p for p in sys.path if p]))
     my_pid = str(os.getpid())
 
     def _is_dist_metadata(path: str) -> bool:
