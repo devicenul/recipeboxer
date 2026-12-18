@@ -36,3 +36,7 @@ CRITICAL INSTRUCTIONS:
     - "personal_non_recipe": Personal correspondence, address card, phone list, or non-cooking note clearly unrelated to any recipe.
     - "divider": A section divider tab (e.g. "Desserts", "Salads") with no recipe content.
 24. non_recipe_confidence: Float in [0.0, 1.0] indicating confidence that the card is genuinely non-recipe ("blank", "advertisement", "personal_non_recipe", or "divider"). Use 0.0 for "recipe" and "continuation_or_note", or whenever uncertain.
+25. full_transcript: Complete verbatim transcription of all readable text on the card face in reading order, preserving original line breaks, measurements, and spellings. Mark any unreadable or obscured words/spans inline as `[illegible]`. Return null if the card is blank or completely unreadable.
+26. illegible_spans: List of unreadable, faded, torn, or obscured text spans observed on the card face (empty list `[]` if all text is clearly legible).
+27. margin_notes: List of handwritten margin notes, dates, attributions, or side annotations separate from main recipe steps and ingredients (empty list `[]` if none).
+28. ocr_confidence: Float in [0.0, 1.0] representing overall legibility and transcription confidence across the entire card face (use lower scores when handwriting is difficult, faded, or contains `[illegible]` spans).

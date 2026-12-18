@@ -148,19 +148,44 @@ def light_lemmatize(word: str) -> str:
 
 
 def _extract_raw_text_lines(fp: VisualFingerprint) -> List[str]:
-    """Collects all readable boundary and header text lines from a fingerprint."""
+    """Collects all readable boundary, header, and full-transcript text lines from a fingerprint."""
     lines: List[str] = []
-    if fp.visible_title:
-        lines.append(fp.visible_title)
+    seen: Set[str] = set()
+
+    def _add(raw_line: Optional[str]) -> None:
+        if not raw_line:
+            return
+        cleaned = raw_line.strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            lines.append(cleaned)
+
+    _add(fp.visible_title)
     if fp.first_lines:
-        lines.extend(fp.first_lines)
+        for ln in fp.first_lines:
+            _add(ln)
     if fp.boundary_text and fp.boundary_text.first_line:
-        lines.append(fp.boundary_text.first_line)
+        _add(fp.boundary_text.first_line)
+
+    # Preserve bottom/last lines at the end for marker/completeness tail inspection
+    bottom_lines: List[str] = []
     if fp.last_lines:
-        lines.extend(fp.last_lines)
+        bottom_lines.extend(fp.last_lines)
     if fp.boundary_text and fp.boundary_text.last_line:
-        lines.append(fp.boundary_text.last_line)
-    return [ln.strip() for ln in lines if ln and ln.strip()]
+        bottom_lines.append(fp.boundary_text.last_line)
+    bottom_set = {ln.strip() for ln in bottom_lines if ln and ln.strip()}
+
+    full_transcript = getattr(fp, "full_transcript", None)
+    if full_transcript and isinstance(full_transcript, str):
+        for ln in full_transcript.splitlines():
+            cleaned = ln.strip()
+            if cleaned and cleaned not in bottom_set:
+                _add(cleaned)
+
+    for ln in bottom_lines:
+        _add(ln)
+
+    return lines
 
 
 def _extract_content_tokens_from_lines(lines: List[str]) -> Set[str]:

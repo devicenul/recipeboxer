@@ -404,3 +404,21 @@ class VisualFingerprint(BaseModel):
         le=1.0,
         description="Confidence in [0.0, 1.0] that the card is non-recipe (0.0 for recipes/degraded cards)",
     )
+    full_transcript: Optional[str] = Field(
+        default=None,
+        description="Complete verbatim text transcribed from the card face during upfront fingerprinting",
+    )
+    illegible_spans: List[str] = Field(
+        default_factory=list,
+        description="Unreadable, faded, torn, or obscured text spans observed on the card face",
+    )
+    margin_notes: List[str] = Field(
+        default_factory=list,
+        description="Handwritten margin notes, dates, attributions, or side annotations",
+    )
+    ocr_confidence: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="Overall OCR legibility and transcription confidence in [0.0, 1.0]",
+    )

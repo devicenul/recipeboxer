@@ -27,7 +27,8 @@ from recipeboxer.ai.client import LLMClient, LLMStage
 from recipeboxer.config import Settings, get_settings
 from recipeboxer.extraction.image_prep import PreparedFace, prepare_faces
 from recipeboxer.extraction.structure import PROMPT_STRUCTURE, structure
-from recipeboxer.extraction.transcribe import Transcript, transcribe
+from recipeboxer.extraction.transcribe import FaceTranscript, Transcript, transcribe
+from recipeboxer.models.domain import VisualFingerprint
 from recipeboxer.models.failures import (
     BudgetExceeded,
     ExtractionUnavailable,
@@ -53,6 +54,120 @@ class ExtractionResult(BaseModel):
     calls: int = Field(default=0, ge=0, description="Total LLM calls executed during the run")
     passes: List[str] = Field(
         default_factory=list, description="Sequential list of pipeline stages executed"
+    )
+
+
+def _match_precomputed_fingerprints(
+    face_paths: Sequence[Union[Path, str, PreparedFace]],
+    prepared_faces: Sequence[PreparedFace],
+    precomputed_fingerprints: Optional[Dict[str, VisualFingerprint]],
+) -> Optional[List[VisualFingerprint]]:
+    """Resolves one precomputed VisualFingerprint per face_index in reading order, or None if incomplete."""
+    if not precomputed_fingerprints:
+        return None
+
+    face_indices = sorted({f.face_index for f in prepared_faces})
+    if not face_indices:
+        return None
+
+    by_card_id: Dict[str, VisualFingerprint] = {}
+    by_path: Dict[str, VisualFingerprint] = {}
+    by_name: Dict[str, VisualFingerprint] = {}
+    for fp in precomputed_fingerprints.values():
+        if fp.card_id:
+            by_card_id[fp.card_id] = fp
+        if fp.image_path:
+            by_path[str(fp.image_path)] = fp
+            by_name[Path(fp.image_path).name] = fp
+
+    matched: List[VisualFingerprint] = []
+    fp_values = list(precomputed_fingerprints.values())
+
+    for face_idx in face_indices:
+        raw_item = face_paths[face_idx] if face_idx < len(face_paths) else None
+        found: Optional[VisualFingerprint] = None
+
+        if isinstance(raw_item, (Path, str)):
+            raw_str = str(raw_item)
+            raw_name = Path(raw_str).name
+            found = (
+                precomputed_fingerprints.get(raw_str)
+                or precomputed_fingerprints.get(raw_name)
+                or by_path.get(raw_str)
+                or by_card_id.get(raw_name)
+                or by_name.get(raw_name)
+            )
+            if found is None:
+                try:
+                    resolved = str(Path(raw_str).resolve())
+                    for fp in fp_values:
+                        if fp.image_path and str(Path(fp.image_path).resolve()) == resolved:
+                            found = fp
+                            break
+                except OSError:
+                    pass
+        elif isinstance(raw_item, PreparedFace):
+            cid = getattr(raw_item, "card_id", None)
+            if cid:
+                found = precomputed_fingerprints.get(cid) or by_card_id.get(cid)
+            if found is None and len(fp_values) == len(face_indices):
+                found = fp_values[face_idx]
+
+        if found is None:
+            return None
+        matched.append(found)
+
+    return matched
+
+
+def _can_reuse_upfront_transcript(
+    matched_fps: Optional[Sequence[VisualFingerprint]],
+    quality_profile: str,
+) -> bool:
+    """True when every face has a clean upfront OCR transcript eligible to skip TRANSCRIBE."""
+    if (quality_profile or "").lower() == "best":
+        return False
+    if not matched_fps:
+        return False
+    for fp in matched_fps:
+        if getattr(fp, "degraded", False):
+            return False
+        ft = getattr(fp, "full_transcript", None)
+        if not isinstance(ft, str) or not ft.strip():
+            return False
+        if getattr(fp, "illegible_spans", None):
+            return False
+        if "[illegible" in ft.lower():
+            return False
+        ocr_conf = getattr(fp, "ocr_confidence", None)
+        if ocr_conf is None or ocr_conf < 0.85:
+            return False
+    return True
+
+
+def _synthesize_transcript_from_fingerprints(
+    matched_fps: Sequence[VisualFingerprint],
+    settings: Settings,
+) -> Transcript:
+    """Synthesizes a Transcript directly from clean upfront fingerprint OCR fields."""
+    fp_prompt = get_prompt("fingerprint_v2")
+    fp_model = settings.get_stage_model(LLMStage.FINGERPRINT)
+    synth_faces = [
+        FaceTranscript(
+            face_index=idx,
+            text=fp.full_transcript or "",
+            illegible_spans=[],
+            margin_notes=list(getattr(fp, "margin_notes", None) or []),
+            crossed_out=[],
+            confidence=getattr(fp, "ocr_confidence", None),
+        )
+        for idx, fp in enumerate(matched_fps)
+    ]
+    return Transcript(
+        faces=synth_faces,
+        model=fp_model,
+        prompt_id=fp_prompt.id,
+        prompt_version=fp_prompt.version,
     )
 
 
@@ -129,12 +244,16 @@ class ExtractionPipeline:
         face_paths: Sequence[Union[Path, str, PreparedFace]],
         *,
         modality_hint: Optional[str] = None,
+        precomputed_fingerprints: Optional[Dict[str, VisualFingerprint]] = None,
     ) -> ExtractionResult:
         """Executes the extraction pipeline across prepared card faces.
 
         Args:
             face_paths: Sequence of image file paths or pre-built PreparedFace objects.
             modality_hint: Optional modality classification for prompt routing.
+            precomputed_fingerprints: Optional mapping of card_id/path to VisualFingerprint
+                from Stage 2. When every face has a clean upfront transcript and
+                quality_profile != "best", skips the redundant TRANSCRIBE LLM call.
 
         Returns:
             ExtractionResult with validated recipe, transcript, warnings, calls, and passes.
@@ -178,28 +297,38 @@ class ExtractionPipeline:
         passes.append("prepare")
 
         # ---------------------------------------------------------------------
-        # Pass 2: Verbatim Transcription (WP-X4)
+        # Pass 2: Verbatim Transcription (WP-X4) or Upfront Transcript Reuse
         # ---------------------------------------------------------------------
-        try:
-            transcript = await transcribe(
-                faces=prepared_faces,
-                llm_client=self.llm_client,
-                settings=self.settings,
-                modality_hint=modality_hint,
-            )
-        except BudgetExceeded:
-            raise
-        except StageUnavailableError:
-            raise
-        except Exception as trans_err:
-            raise ExtractionUnavailable(
-                f"Transcription pass failed: {trans_err}",
-                reason=FailureReason.MODEL_UNAVAILABLE,
-                details={"error": str(trans_err)},
-            ) from trans_err
+        matched_fps = _match_precomputed_fingerprints(
+            face_paths=face_paths,
+            prepared_faces=prepared_faces,
+            precomputed_fingerprints=precomputed_fingerprints,
+        )
+        if _can_reuse_upfront_transcript(matched_fps, self.settings.quality_profile):
+            transcript = _synthesize_transcript_from_fingerprints(matched_fps or [], self.settings)
+            passes.append("transcribe_reused")
+        else:
+            try:
+                transcript = await transcribe(
+                    faces=prepared_faces,
+                    llm_client=self.llm_client,
+                    settings=self.settings,
+                    modality_hint=modality_hint,
+                )
+            except BudgetExceeded:
+                raise
+            except StageUnavailableError:
+                raise
+            except Exception as trans_err:
+                raise ExtractionUnavailable(
+                    f"Transcription pass failed: {trans_err}",
+                    reason=FailureReason.MODEL_UNAVAILABLE,
+                    details={"error": str(trans_err)},
+                ) from trans_err
 
-        passes.append("transcribe")
-        calls += 1
+            passes.append("transcribe")
+            calls += 1
+
         if transcript.model not in models_used:
             models_used.append(transcript.model)
         prompt_versions[transcript.prompt_id] = transcript.prompt_version

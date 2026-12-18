@@ -154,6 +154,24 @@ class FingerprintV2Response(BaseModel):
         le=1.0,
         description="Confidence in [0.0, 1.0] that this card is non-recipe content (0.0 for recipes or continuations)",
     )
+    full_transcript: Optional[str] = Field(
+        default=None,
+        description="Complete verbatim text transcribed from the card face (marking unreadable spans '[illegible]')",
+    )
+    illegible_spans: List[str] = Field(
+        default_factory=list,
+        description="Unreadable, faded, torn, or obscured text spans observed on the card face",
+    )
+    margin_notes: List[str] = Field(
+        default_factory=list,
+        description="Handwritten margin notes, dates, attributions, or side annotations",
+    )
+    ocr_confidence: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="Overall transcription legibility and OCR confidence in [0.0, 1.0]",
+    )
 
 
 def compute_fingerprint_cache_key(image_sha256: str, model: str, prompt_version: str) -> str:
@@ -267,6 +285,13 @@ def _map_payload_to_fingerprint(
     raw_nrc = data.get("non_recipe_confidence")
     non_recipe_confidence = max(0.0, min(1.0, float(raw_nrc))) if raw_nrc is not None else 0.0
 
+    raw_ft = data.get("full_transcript")
+    full_transcript = raw_ft if isinstance(raw_ft, str) and raw_ft.strip() else None
+    illegible_spans = [str(s).strip() for s in (data.get("illegible_spans") or []) if str(s).strip()]
+    margin_notes = [str(s).strip() for s in (data.get("margin_notes") or []) if str(s).strip()]
+    raw_ocr_conf = data.get("ocr_confidence")
+    ocr_confidence = max(0.0, min(1.0, float(raw_ocr_conf))) if raw_ocr_conf is not None else None
+
     return VisualFingerprint(
         card_id=card_id,
         image_path=image_path,
@@ -295,6 +320,10 @@ def _map_payload_to_fingerprint(
         has_directions=data.get("has_directions"),
         content_category=content_category,
         non_recipe_confidence=non_recipe_confidence,
+        full_transcript=full_transcript,
+        illegible_spans=illegible_spans,
+        margin_notes=margin_notes,
+        ocr_confidence=ocr_confidence,
     )
 
 
@@ -729,5 +758,9 @@ class GeminiVisualExtractor:
             embedding_ref=None,
             content_category=None,
             non_recipe_confidence=0.0,
+            full_transcript=None,
+            illegible_spans=[],
+            margin_notes=[],
+            ocr_confidence=None,
         )
 
