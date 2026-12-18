@@ -127,6 +127,48 @@ def is_nonrecipe(desc: Dict[str, float], fp: VisualFingerprint) -> bool:
     return True
 
 
+LIKELY_REJECT_CATEGORIES = frozenset({"blank", "advertisement", "personal_non_recipe", "divider"})
+LIKELY_REJECT_CONFIDENCE = 0.75
+BLANK_INK_DENSITY_THRESHOLD = 0.005
+
+
+def is_likely_reject(fp: Optional[VisualFingerprint], px: Optional[Any] = None) -> bool:
+    """True when a non-degraded card is a high-confidence non-recipe or deterministically blank.
+
+    Never rejects degraded cards, continuation/note cards, or cards with text cutoff flags.
+    """
+    if fp is None or getattr(fp, "degraded", False) is True:
+        return False
+    if getattr(fp, "text_cut_off_start", None) is True or getattr(fp, "text_cut_off_end", None) is True:
+        return False
+    bt = getattr(fp, "boundary_text", None)
+    if bt is not None and getattr(bt, "is_cut_off_mid_sentence", False) is True:
+        return False
+
+    cat = (getattr(fp, "content_category", None) or "").strip().lower()
+    if cat in ("recipe", "continuation_or_note"):
+        return False
+
+    conf = float(getattr(fp, "non_recipe_confidence", 0.0) or 0.0)
+    if cat in LIKELY_REJECT_CATEGORIES and conf >= LIKELY_REJECT_CONFIDENCE:
+        return True
+
+    eff_px = px if px is not None else getattr(fp, "pixel", None)
+    ink_density = getattr(eff_px, "ink_density", None) if eff_px is not None else None
+    if ink_density is not None and float(ink_density) < BLANK_INK_DENSITY_THRESHOLD:
+        has_title = bool((getattr(fp, "visible_title", None) or "").strip())
+        has_first = any(bool(str(ln).strip()) for ln in (getattr(fp, "first_lines", None) or []))
+        has_last = any(bool(str(ln).strip()) for ln in (getattr(fp, "last_lines", None) or []))
+        has_bt = bool(
+            bt is not None
+            and ((getattr(bt, "first_line", None) or "").strip() or (getattr(bt, "last_line", None) or "").strip())
+        )
+        if not (has_title or has_first or has_last or has_bt):
+            return True
+
+    return False
+
+
 def _head_tokens(text: Optional[str]) -> set:
     return {w for w in _words(text) if len(w) > 2 and w not in _HEAD_STOP}
 
@@ -182,7 +224,8 @@ def sv_positive_ok(quality: Optional[Tuple[int, int, float]], min_conf: float) -
 
 
 __all__ = [
-    "DomainSupport", "boundary_words_per_line", "descriptor_pattern", "is_nonrecipe", "starts_new_recipe",
-    "physical_conflict", "sv_quality", "sv_positive_ok", "OOD_FRAC", "GATE_CAP", "STRICT_MIN_SV_CONF",
-    "STRONG_MIN_SV_CONF", "PHYS_CONFLICT_LLR",
+    "DomainSupport", "boundary_words_per_line", "descriptor_pattern", "is_nonrecipe", "is_likely_reject",
+    "starts_new_recipe", "physical_conflict", "sv_quality", "sv_positive_ok", "OOD_FRAC", "GATE_CAP",
+    "STRICT_MIN_SV_CONF", "STRONG_MIN_SV_CONF", "PHYS_CONFLICT_LLR",
+    "LIKELY_REJECT_CATEGORIES", "LIKELY_REJECT_CONFIDENCE", "BLANK_INK_DENSITY_THRESHOLD",
 ]

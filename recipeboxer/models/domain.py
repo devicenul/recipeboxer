@@ -394,3 +394,13 @@ class VisualFingerprint(BaseModel):
         default=None,
         description="Full body text of card when available",
     )
+    content_category: Optional[str] = Field(
+        default=None,
+        description="Content category: recipe | continuation_or_note | blank | advertisement | personal_non_recipe | divider",
+    )
+    non_recipe_confidence: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=1.0,
+        description="Confidence in [0.0, 1.0] that the card is non-recipe (0.0 for recipes/degraded cards)",
+    )

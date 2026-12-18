@@ -250,6 +250,23 @@ class CorrelationCandidate(BaseModel):
         default=None,
         description="Detailed feature breakdown for candidate drawer inspector",
     )
+    current_proposal_id: Optional[str] = Field(
+        default=None,
+        description="Proposal ID of the group this candidate currently belongs to, if any",
+    )
+    current_group_size: int = Field(
+        default=1,
+        ge=1,
+        description="Number of cards in the proposal group this candidate currently belongs to",
+    )
+    likely_reject: bool = Field(
+        default=False,
+        description="True when candidate is classified as likely non-recipe or blank",
+    )
+    content_category: Optional[str] = Field(
+        default=None,
+        description="Content category from visual fingerprint (e.g. recipe, blank, advertisement)",
+    )
 
 
 class CandidateListResponse(BaseModel):

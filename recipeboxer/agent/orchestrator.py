@@ -724,7 +724,7 @@ class RecipeBoxerAgent:
                             object.__setattr__(p, "needs_review", True)
                         except Exception:
                             pass
-                        if p.recommended_action != "REJECT":
+                        if p.recommended_action not in ("REJECT", "LIKELY_REJECT"):
                             p.recommended_action = "NEEDS_REVIEW"
                         flag_reasons = []
                         if is_unverified:
@@ -810,7 +810,50 @@ class RecipeBoxerAgent:
                 session.state = PipelineState.EXTRACTING
                 session.progress_metrics.extracted = 0
 
-                approvals_list = list(session.approvals)
+                raw_approvals_list = list(session.approvals)
+                # Defense-in-depth duplicate-card approval guard: ensure no card_id is extracted
+                # into two different non-rejected approved recipes (preferring OVERRIDE, then order).
+                prioritized = sorted(
+                    enumerate(raw_approvals_list),
+                    key=lambda item: (0 if getattr(item[1], "decision", None) == HITLDecision.OVERRIDE else 1, item[0]),
+                )
+                claimed_card_ids: set[str] = set()
+                deduped_by_idx: Dict[int, List[str]] = {}
+                for idx, approval in prioritized:
+                    if approval.decision == HITLDecision.REJECT or getattr(approval, "is_rejected", False):
+                        continue
+                    cids = list(
+                        getattr(approval, "ordered_card_ids", None)
+                        or getattr(approval, "card_ids", None)
+                        or []
+                    )
+                    unique_cids: List[str] = []
+                    for cid in dict.fromkeys(cids):
+                        if cid in claimed_card_ids:
+                            logger.warning(
+                                f"[{session.session_id}] Duplicate card_id '{cid}' in approval "
+                                f"'{getattr(approval, 'proposal_id', idx)}' skipped to prevent double extraction."
+                            )
+                            continue
+                        claimed_card_ids.add(cid)
+                        unique_cids.append(cid)
+                    if unique_cids:
+                        deduped_by_idx[idx] = unique_cids
+
+                approvals_list = []
+                for idx, approval in enumerate(raw_approvals_list):
+                    if idx not in deduped_by_idx:
+                        continue
+                    filtered_cids = deduped_by_idx[idx]
+                    orig_cids = list(
+                        getattr(approval, "ordered_card_ids", None)
+                        or getattr(approval, "card_ids", None)
+                        or []
+                    )
+                    if filtered_cids != orig_cids and hasattr(approval, "model_copy"):
+                        approval = approval.model_copy(update={"ordered_card_ids": filtered_cids})
+                    approvals_list.append(approval)
+
                 eff_concurrency = (
                     getattr(session.settings, "llm_max_concurrency", None)
                     or getattr(self.settings, "llm_max_concurrency", 8)

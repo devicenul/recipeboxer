@@ -28,3 +28,11 @@ CRITICAL INSTRUCTIONS:
 20. ink_color: Dominant ink color (BLUE, BLACK, RED, GREEN, GRAPHITE_GRAY, UNKNOWN).
 21. ink_type: Instrument medium (BALLPOINT_PEN, FOUNTAIN_PEN, PENCIL, TYPEWRITER_RIBBON, FELT_TIP, PRINTED_TYPE, UNKNOWN).
 22. stains_or_damage: Physical flaws (OIL_STAIN, COFFEE_TEA_RING, FOOD_SPLATTER_SAUCE, CORNER_DOG_EAR_FOLD, TEAR, HOLE_PUNCH, etc.).
+23. content_category: Classify the primary content of the card face using exactly one of:
+    - "recipe": A recipe front or standalone recipe card (including title-only fronts).
+    - "continuation_or_note": A recipe back/continuation face, cooking note, or handwritten annotation related to a recipe. NEVER classify a recipe back or continuation fragment as non-recipe.
+    - "blank": A completely blank card face with no readable text or recipe content.
+    - "advertisement": A commercial advertisement, coupon, product label, or promotional insert unrelated to a recipe.
+    - "personal_non_recipe": Personal correspondence, address card, phone list, or non-cooking note clearly unrelated to any recipe.
+    - "divider": A section divider tab (e.g. "Desserts", "Salads") with no recipe content.
+24. non_recipe_confidence: Float in [0.0, 1.0] indicating confidence that the card is genuinely non-recipe ("blank", "advertisement", "personal_non_recipe", or "divider"). Use 0.0 for "recipe" and "continuation_or_note", or whenever uncertain.

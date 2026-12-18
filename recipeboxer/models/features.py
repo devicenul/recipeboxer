@@ -21,6 +21,12 @@ class PixelFeatures(BaseModel):
     deskew_angle_deg: float = 0.0
     crop_box: Optional[Tuple[int, int, int, int]] = None
     stain_mask_ref: Optional[str] = None  # key into an in-memory/session cache, not a file path
+    ink_density: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="Fraction of non-background/high-contrast pixels for deterministic blank-card detection",
+    )
 
 
 class CaptureMeta(BaseModel):

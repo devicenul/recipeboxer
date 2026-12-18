@@ -144,6 +144,16 @@ class FingerprintV2Response(BaseModel):
         default_factory=list,
         description="Physical artifacts, stains, or damage observed",
     )
+    content_category: Optional[str] = Field(
+        default=None,
+        description="Content category: recipe | continuation_or_note | blank | advertisement | personal_non_recipe | divider",
+    )
+    non_recipe_confidence: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=1.0,
+        description="Confidence in [0.0, 1.0] that this card is non-recipe content (0.0 for recipes or continuations)",
+    )
 
 
 def compute_fingerprint_cache_key(image_sha256: str, model: str, prompt_version: str) -> str:
@@ -252,6 +262,11 @@ def _map_payload_to_fingerprint(
         is_cut_off_mid_sentence=bool(text_cut_off_end),
     )
 
+    raw_cat = data.get("content_category")
+    content_category = str(raw_cat).strip().lower() if raw_cat is not None and str(raw_cat).strip() else None
+    raw_nrc = data.get("non_recipe_confidence")
+    non_recipe_confidence = max(0.0, min(1.0, float(raw_nrc))) if raw_nrc is not None else 0.0
+
     return VisualFingerprint(
         card_id=card_id,
         image_path=image_path,
@@ -278,6 +293,8 @@ def _map_payload_to_fingerprint(
         looks_like_back=data.get("looks_like_back"),
         has_ingredients=data.get("has_ingredients"),
         has_directions=data.get("has_directions"),
+        content_category=content_category,
+        non_recipe_confidence=non_recipe_confidence,
     )
 
 
@@ -710,5 +727,7 @@ class GeminiVisualExtractor:
             pixel=None,
             capture=None,
             embedding_ref=None,
+            content_category=None,
+            non_recipe_confidence=0.0,
         )
 
