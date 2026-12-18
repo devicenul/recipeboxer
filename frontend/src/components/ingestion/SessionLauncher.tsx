@@ -41,6 +41,8 @@ export const SessionLauncher: React.FC<SessionLauncherProps> = ({
     model: 'gemini-4-hydrogen',
     thinking_mode: false,
     thinking_budget_tokens: 1024,
+    use_batch_api: false,
+    scan_order_mode: 'unordered',
   });
 
   useEffect(() => {
@@ -79,6 +81,8 @@ export const SessionLauncher: React.FC<SessionLauncherProps> = ({
         try {
           const payload: PipelineStartRequest = {
             ...config,
+            use_batch_api: Boolean(config.use_batch_api),
+            scan_order_mode: config.scan_order_mode || 'unordered',
             scans_dir: folderPath.trim(),
             directory_path: folderPath.trim(),
             baseline_project_path: resolvedBaselinePath,
@@ -106,6 +110,8 @@ export const SessionLauncher: React.FC<SessionLauncherProps> = ({
           formData.append('slow_batch_size', String(config.slow_batch_size ?? 4));
           formData.append('slow_batch_interval_seconds', String(config.slow_batch_interval_seconds ?? 2.0));
           formData.append('model', config.model || 'gemini-4-hydrogen');
+          formData.append('use_batch_api', String(Boolean(config.use_batch_api)));
+          formData.append('scan_order_mode', config.scan_order_mode || 'unordered');
           if (config.default_tags && config.default_tags.length > 0) {
             formData.append('default_tags', JSON.stringify(config.default_tags));
           }
@@ -131,6 +137,8 @@ export const SessionLauncher: React.FC<SessionLauncherProps> = ({
       try {
         const payload: PipelineStartRequest = {
           ...config,
+          use_batch_api: Boolean(config.use_batch_api),
+          scan_order_mode: config.scan_order_mode || 'unordered',
           source_provider: 'google_photos',
           source_container_id: selectedContainer?.id,
           source_config: { category_filter: categoryFilter },
@@ -149,6 +157,8 @@ export const SessionLauncher: React.FC<SessionLauncherProps> = ({
       try {
         const payload: PipelineStartRequest = {
           ...config,
+          use_batch_api: Boolean(config.use_batch_api),
+          scan_order_mode: config.scan_order_mode || 'unordered',
           source_provider: 'google_drive',
           source_container_id: selectedContainer?.id,
           baseline_project_path: resolvedBaselinePath,

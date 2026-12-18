@@ -892,7 +892,7 @@ describe('Tier 5 Adversarial Coverage Hardening — Frontend React SPA & HITL Su
       expect(onChange).toHaveBeenCalledWith({ ...config, max_concurrency: 8 });
 
       // Change model select
-      const modelSelect = screen.getByRole('combobox');
+      const modelSelect = screen.getByRole('combobox', { name: /Gemini Multimodal Model/i });
       fireEvent.change(modelSelect, { target: { value: 'gemini-3.1-pro' } });
       expect(onChange).toHaveBeenCalledWith({ ...config, model: 'gemini-3.1-pro' });
     });
