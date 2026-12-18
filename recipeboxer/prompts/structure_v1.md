@@ -28,3 +28,11 @@ CRITICAL STRUCTURING RULES:
 7. TITLE & TITLE INFERENCE:
    - If the recipe has an explicitly written/printed title on the card face, transcribe it cleanly and set `title_is_inferred = false`.
    - If the card has NO visible title (e.g. continuation cards, untitled cards, back of card), infer a descriptive title from the ingredients/instructions (e.g. "<title inferred from primary ingredient, e.g. Fruit Cobbler>") and set `title_is_inferred = true`. Do NOT append strings like '[GUESS]' to the title; simply set `title_is_inferred = true`.
+8. INGREDIENTS MENTIONED ONLY IN DIRECTIONS:
+   - If the directions mention a distinct culinary ingredient that is absent from the card's ingredient list (e.g., "add enough milk and flour to form a dough", "grease pan with butter"), append an `IngredientLine` to that section's `ingredients` so users do not miss it while cooking.
+   - Set `original_text` to the exact verbatim ingredient phrase from the directions (e.g., `"milk"`, `"flour"`) so text grounding matches cleanly, set `item` to the ingredient name, set `quantity` and `unit` to `null` (unless an explicit amount is stated inline in the directions, in which case extract it), and set `note` to `"from directions; no amount specified"` (or `"from directions"` if an inline amount was stated).
+   - Do NOT duplicate ingredients already listed in the ingredient list, and do NOT add water, heat, cookware, or non-ingredients.
+9. ARCHAIC SYMBOLS & DITTO MARKS (`#`, `"`):
+   - Always keep `original_text` bit-for-bit verbatim (e.g., `1 # butter`, `1 " sugar`).
+   - When a card uses `#` after a quantity for pounds (excluding can sizes like `#2 can`), set `unit` to `"lb"`.
+   - When a card uses a ditto mark (`"`, `″`, `do.`, `ditto`) for a unit, resolve `unit` to the preceding ingredient's unit when unambiguous (following multi-line chains as needed) while keeping the ditto mark in `original_text`.

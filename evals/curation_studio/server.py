@@ -453,6 +453,28 @@ def create_app(
         needs_edits = [r for r in reviews_map.values() if r.get("overall") == "Needs_Edits"]
         excluded = [r for r in reviews_map.values() if r.get("overall") == "Exclude"]
 
+        def _append_review_entry(rec: Dict[str, Any]) -> None:
+            verdicts = rec.get("field_verdicts") or {}
+            wrong_fields = [k for k, v in verdicts.items() if v != "OK"]
+            tags = rec.get("problem_tags") or []
+            notes = (rec.get("notes") or "").strip()
+            lines.append(f"### `{rec.get('recipe_id')}` — **{rec.get('overall')}**")
+            if wrong_fields:
+                lines.append(f"- **Wrong fields:** {', '.join(wrong_fields)}")
+            if tags:
+                lines.append(f"- **Problem tags:** {', '.join(tags)}")
+            if notes:
+                lines.append(f"- **Notes:** {notes}")
+            lines.append("")
+
+        approved_with_notes = [
+            rec
+            for rec in approved
+            if (rec.get("notes") or "").strip()
+            or (rec.get("problem_tags") or [])
+            or any(v != "OK" for v in (rec.get("field_verdicts") or {}).values())
+        ]
+
         lines = [
             f"# Spot-Check Feedback — Tier {t_norm} / Deck `{deck_id}`",
             "",
@@ -466,20 +488,18 @@ def create_app(
             lines.append("## Flagged / Problem Recipes")
             lines.append("")
             for rec in sorted(needs_edits + excluded, key=lambda x: x.get("recipe_id", "")):
-                verdicts = rec.get("field_verdicts") or {}
-                wrong_fields = [k for k, v in verdicts.items() if v != "OK"]
-                tags = rec.get("problem_tags") or []
-                notes = rec.get("notes") or ""
-                lines.append(f"### `{rec.get('recipe_id')}` — **{rec.get('overall')}**")
-                if wrong_fields:
-                    lines.append(f"- **Wrong fields:** {', '.join(wrong_fields)}")
-                if tags:
-                    lines.append(f"- **Problem tags:** {', '.join(tags)}")
-                if notes:
-                    lines.append(f"- **Notes:** {notes}")
-                lines.append("")
+                _append_review_entry(rec)
+        elif approved_with_notes:
+            lines.append("All reviewed recipes were marked **Approved** (see notes below).")
+            lines.append("")
         else:
             lines.append("All reviewed recipes were marked **Approved** with no issues flagged.")
+
+        if approved_with_notes:
+            lines.append("## Approved Recipes with Notes / Tags")
+            lines.append("")
+            for rec in sorted(approved_with_notes, key=lambda x: x.get("recipe_id", "")):
+                _append_review_entry(rec)
 
         return PlainTextResponse("\n".join(lines), media_type="text/markdown; charset=utf-8")
 

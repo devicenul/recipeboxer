@@ -209,13 +209,50 @@ def test_spotcheck_review_persistence_export_and_vault_apply(tmp_path: Path, pat
     assert reviews_json.exists()
     assert not any(repo.rglob("*reviews.json"))
 
-    # Markdown feedback export lists flagged item cleanly
+    # Markdown feedback export lists flagged item AND Approved items that carry notes/tags
     md = client.get("/api/spotcheck/export?tier=T3&deck_id=d01&format=markdown").text
     assert "Approved:** 1" in md
     assert "Needs Edits:** 1" in md
+    assert "## Flagged / Problem Recipes" in md
     assert "`r002`" in md
     assert "ocr_misread" in md
     assert "Missing 1 tsp salt" in md
+    assert "## Approved Recipes with Notes / Tags" in md
+    assert "`r001`" in md
+    assert "Clean pairing & parse" in md
+
+    # Also verify all-Approved export still surfaces notes/tags when present
+    r2_approved = client.post(
+        "/api/spotcheck/review",
+        json={
+            "tier": "T3",
+            "deck_id": "d01",
+            "recipe_id": "r002",
+            "problem_tags": ["omitted_line"],
+            "overall": "Approved",
+            "notes": "Hidden ingredient mentioned only in steps",
+        },
+    )
+    assert r2_approved.status_code == 200
+    md_all_approved = client.get("/api/spotcheck/export?tier=T3&deck_id=d01&format=markdown").text
+    assert "All reviewed recipes were marked **Approved** (see notes below)." in md_all_approved
+    assert "## Approved Recipes with Notes / Tags" in md_all_approved
+    assert "Hidden ingredient mentioned only in steps" in md_all_approved
+    assert "omitted_line" in md_all_approved
+
+    # Restore r002 Needs_Edits before apply-status assertion
+    client.post(
+        "/api/spotcheck/review",
+        json={
+            "tier": "T3",
+            "deck_id": "d01",
+            "recipe_id": "r002",
+            "field_verdicts": {"ingredients": "Wrong"},
+            "problem_tags": ["ocr_misread", "omitted_line"],
+            "overall": "Needs_Edits",
+            "notes": "Missing 1 tsp salt",
+        },
+    )
 
     # Apply verdicts back into encrypted vault in memory
     applied = client.post("/api/spotcheck/apply-status", json={"tier": "T3", "deck_id": "d01"})

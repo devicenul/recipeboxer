@@ -93,6 +93,29 @@ class TestVintageHandwritingSkill:
         assert "3 lb apples" in normalize_archaic_units("3 lbs. apples")
         assert "8 oz cheese" in normalize_archaic_units("8 ozs. cheese")
 
+        # Vintage pound symbol '#' (must ignore can sizes like '#2 can')
+        assert normalize_archaic_units("1 # butter") == "1 lb butter"
+        assert normalize_archaic_units("1# sugar") == "1 lb sugar"
+        assert normalize_archaic_units("1/2 # shortening") == "1/2 lb shortening"
+        assert normalize_archaic_units("1 1/2 # apples") == "1 1/2 lb apples"
+        assert normalize_archaic_units("1 #2 can peaches") == "1 #2 can peaches"
+        assert normalize_archaic_units("2 #303 cans corn") == "2 #303 cans corn"
+        assert normalize_archaic_units("#2 can tomatoes") == "#2 can tomatoes"
+
+        # Archaic tsp/tbsp variants (must preserve 'teacups', 'herbal teas', 'iced tea.')
+        assert normalize_archaic_units("1 teas. salt") == "1 tsp salt"
+        assert normalize_archaic_units("1 teas salt") == "1 tsp salt"
+        assert normalize_archaic_units("1 tea s. salt") == "1 tsp salt"
+        assert normalize_archaic_units("1 tea s vanilla") == "1 tsp vanilla"
+        assert normalize_archaic_units("1 ts. vanilla") == "1 tsp vanilla"
+        assert normalize_archaic_units("1 tea. baking soda") == "1 tsp baking soda"
+        assert normalize_archaic_units("2 tbls. butter") == "2 tbsp butter"
+        assert normalize_archaic_units("2 tb. sugar") == "2 tbsp sugar"
+        assert normalize_archaic_units("2 tablesp. flour") == "2 tbsp flour"
+        assert normalize_archaic_units("2 table s. cream") == "2 tbsp cream"
+        assert normalize_archaic_units("2 cups herbal teas") == "2 cups herbal teas"
+        assert normalize_archaic_units("1 cup iced tea.") == "1 cup iced tea."
+
     def test_type_hints_evaluation_on_skills_modules(self):
         import typing
         import recipeboxer.agent.skills.vintage_handwriting_ocr.parser as v_parser

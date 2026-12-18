@@ -68,6 +68,10 @@ class IngredientLine(BaseModel):
     unit: Optional[str] = Field(default=None, description="Measurement unit (e.g. 'cup', 'tsp')")
     item: str = Field(default="", description="Ingredient name / item")
     preparation: Optional[str] = Field(default=None, description="Preparation note (e.g. 'chopped', 'sifted')")
+    note: Optional[str] = Field(
+        default=None,
+        description="Optional ingredient note (e.g. 'from directions; no amount specified')",
+    )
     normalized_text: Optional[str] = Field(
         default=None,
         description="Normalized representation with standardized fractions and archaic units",
@@ -105,9 +109,15 @@ class IngredientLine(BaseModel):
         if self.normalized_text and self.normalized_text.strip():
             return self.normalized_text.strip()
         if self.original_text and self.original_text.strip():
-            return self.original_text.strip()
-        parts = [p for p in [self.quantity, self.unit, self.item] if p]
-        return " ".join(parts).strip()
+            base = self.original_text.strip()
+        else:
+            parts = [p for p in [self.quantity, self.unit, self.item] if p]
+            base = " ".join(parts).strip()
+        if self.note and self.note.strip() and base:
+            note_clean = self.note.strip()
+            if note_clean.lower() not in base.lower():
+                return f"{base} ({note_clean})"
+        return base
 
 
 class Step(BaseModel):
@@ -694,6 +704,7 @@ class RecipeIngredientLineResponse(BaseModel):
     unit: Optional[str] = Field(default=None, description="Measurement unit or null")
     item: str = Field(default="", description="Ingredient name / item")
     preparation: Optional[str] = Field(default=None, description="Preparation note or null")
+    note: Optional[str] = Field(default=None, description="Optional ingredient note (e.g. 'from directions; no amount specified') or null")
     source_face: int = Field(default=0, ge=0, description="0-indexed card face index")
     legibility: Legibility = Field(default=Legibility.CLEAR, description="Legibility status")
     illegible_spans: List[RecipeIllegibleSpanResponse] = Field(default_factory=list, description="Illegible spans")
@@ -706,6 +717,7 @@ class RecipeIngredientLineResponse(BaseModel):
             unit=self.unit,
             item=self.item,
             preparation=self.preparation,
+            note=self.note,
             source_face=self.source_face,
             legibility=self.legibility,
             illegible_spans=[s.to_domain() for s in self.illegible_spans],
