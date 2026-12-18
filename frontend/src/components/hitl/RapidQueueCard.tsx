@@ -1,5 +1,5 @@
 import React from 'react';
-import { Check, UserX, ArrowLeftRight, X, Sparkles, SlidersHorizontal, Maximize2 } from 'lucide-react';
+import { Check, UserX, ArrowLeftRight, X, Sparkles, Maximize2, AlertTriangle } from 'lucide-react';
 import { CorrelationProposal } from '../../types/hitl';
 import { CardViewerCanvas } from '../viewer/CardViewerCanvas';
 import { VisualToolbar } from '../viewer/VisualToolbar';
@@ -67,6 +67,16 @@ export const RapidQueueCard: React.FC<RapidQueueCardProps> = ({
           <span className="text-xs text-slate-500 dark:text-slate-400">
             ID: <strong className="font-mono text-slate-700 dark:text-slate-300">{proposal.proposal_id}</strong>
           </span>
+          {proposal.recommended_action === 'LIKELY_REJECT' && (
+            <span
+              role="status"
+              aria-label="Likely Non-Recipe"
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded-lg bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300 border border-rose-300 dark:border-rose-800"
+            >
+              <AlertTriangle className="w-3.5 h-3.5" />
+              <span>Likely Non-Recipe</span>
+            </span>
+          )}
           {groupedCardIds.length > 2 && onOpenInspectionModal && (
             <button
               type="button"
@@ -155,6 +165,21 @@ export const RapidQueueCard: React.FC<RapidQueueCardProps> = ({
         flags={proposal.flags || proposal.set_verification?.flags || []}
         isLowConfidence={proposal.is_low_confidence}
       />
+
+      {proposal.recommended_action === 'LIKELY_REJECT' && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200"
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+            <span>
+              <strong>Suggested Reject:</strong> Classified as likely non-recipe or blank scan. Press{' '}
+              <kbd className="px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-900 font-mono">X</kbd> to reject or keep manually.
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Action Buttons with Keyboard Hotkeys */}
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 pt-2">

@@ -25,6 +25,20 @@ export interface CorrelationCandidate {
   composite_score: number;
   reasoning_snippet?: string;
   score_breakdown?: CandidateScoreBreakdown;
+  current_proposal_id?: string | null;
+  current_group_size?: number;
+  likely_reject?: boolean;
+  content_category?: string;
+}
+
+export type CardMembershipStatus = 'unpaired' | 'grouped' | 'approved' | 'rejected';
+
+export interface CardMembershipInfo {
+  proposalId?: string | null;
+  proposalIndex?: number;
+  groupSize: number;
+  status: CardMembershipStatus;
+  isCurrentGroup?: boolean;
 }
 
 export interface CandidateListResponse {
@@ -74,7 +88,7 @@ export interface CorrelationProposal {
   p_link?: number | null; // calibrated probability
   is_standalone: boolean;
   continuity_explanation?: string;
-  recommended_action: string;
+  recommended_action: 'PAIR' | 'STANDALONE' | 'LIKELY_REJECT' | 'REVIEW' | (string & {});
   front_card_id?: string;
   back_card_id?: string | null;
   card_ids?: string[];
