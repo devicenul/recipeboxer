@@ -29,6 +29,7 @@ from recipeboxer.correlation.guards import (
     STRICT_MIN_SV_CONF,
     STRONG_MIN_SV_CONF,
     DomainSupport,
+    is_likely_reject,
     is_nonrecipe,
     physical_conflict,
     starts_new_recipe,
@@ -190,6 +191,8 @@ def _feature_is_active(feature_name: str, toggles: FeatureToggles) -> bool:
 
 def _is_candidate_anchor(fp: VisualFingerprint) -> bool:
     """Returns True if the card can act as an anchor card (recipe front/start)."""
+    if is_likely_reject(fp):
+        return False
     if getattr(fp, "looks_like_back", False) is True:
         return False
     role_str = str(getattr(fp, "role", "")).upper()
@@ -258,7 +261,7 @@ class GroupingEngine:
         da, db = desc.get(a_id), desc.get(b_id)
         if fa is None or fb is None or da is None or db is None:
             return None
-        if is_nonrecipe(da, fa) or is_nonrecipe(db, fb):
+        if is_nonrecipe(da, fa) or is_nonrecipe(db, fb) or is_likely_reject(fa) or is_likely_reject(fb):
             return "nonrecipe"
         if physical_conflict(ev):
             return "physical_conflict"
@@ -295,7 +298,7 @@ class GroupingEngine:
         for fp in fps:
             b_id = fp.card_id
             d = screening.desc.get(b_id) or {}
-            if b_id in claimed or d.get("has_title", 0.0) >= 1.0:
+            if b_id in claimed or d.get("has_title", 0.0) >= 1.0 or is_likely_reject(fp):
                 continue
             preds = sorted(incoming.get(b_id, []), key=lambda t: (-t[0], t[1]))
             for z, a_id in preds[:3]:
@@ -358,10 +361,21 @@ class GroupingEngine:
             fp = fps[0]
             is_sem_verified = bool(llm_client is not None and eff_toggles.set_verify)
             is_deg = bool(getattr(fp, "degraded", False))
-            action = "STANDALONE" if is_sem_verified else "UNCERTAIN"
-            deg_reason = None if is_sem_verified else ("DEGRADED_FINGERPRINT" if is_deg else "NO_LLM_CLIENT")
-
-            needs_rev = [fp.card_id] if (is_deg or not is_sem_verified) else []
+            likely_rej = is_likely_reject(fp)
+            if likely_rej:
+                action = "LIKELY_REJECT"
+                deg_reason = None if is_sem_verified else ("DEGRADED_FINGERPRINT" if is_deg else "NO_LLM_CLIENT")
+                needs_rev = []
+                expl = "Non-recipe or blank card flagged as likely reject."
+            else:
+                action = "STANDALONE" if is_sem_verified else "UNCERTAIN"
+                deg_reason = None if is_sem_verified else ("DEGRADED_FINGERPRINT" if is_deg else "NO_LLM_CLIENT")
+                needs_rev = [fp.card_id] if (is_deg or not is_sem_verified) else []
+                expl = (
+                    "Single-card collection classified as standalone recipe."
+                    if is_sem_verified
+                    else "Unverified card proposal awaiting review."
+                )
 
             # INVARIANT (INV-AC4 / FIND-04): Standalone proposals carry no link transitions.
             # Confidence must be None (never a hardcoded prior like 0.90).
@@ -374,7 +388,7 @@ class GroupingEngine:
                 semantic_score=1.0 if is_sem_verified else None,
                 confidence=None,
                 is_standalone=True,
-                continuity_explanation="Single-card collection classified as standalone recipe." if is_sem_verified else "Unverified card proposal awaiting review.",
+                continuity_explanation=expl,
                 recommended_action=action,
                 semantic_verified=is_sem_verified,
                 degraded_reason=deg_reason,
@@ -489,6 +503,8 @@ class GroupingEngine:
                     continue
                 anchor_fp = fp_map.get(anchor_id)
                 if not anchor_fp:
+                    continue
+                if is_likely_reject(anchor_fp):
                     continue
                 is_ext = not _is_candidate_anchor(anchor_fp)
                 if is_ext:
@@ -645,6 +661,14 @@ class GroupingEngine:
                     ev.gate = gate
                     ev.p_link_ungated = round(p, 4)
                     p = min(p, GATE_CAP)
+            elif self.GUARDS_ENABLED and (
+                is_likely_reject(fp_map.get(edge[0])) or is_likely_reject(fp_map.get(edge[1]))
+            ):
+                gate = "nonrecipe"
+                gate_counts["nonrecipe"] = gate_counts.get("nonrecipe", 0) + 1
+                ev.gate = "nonrecipe"
+                ev.p_link_ungated = round(p, 4)
+                p = min(p, GATE_CAP)
 
             # Positive-only tie-breaker in sequential mode for delta == +1 (and tight EXIF gap <= 30s).
             if seq_active and gate is None and edge not in verified_negative_edges:
@@ -663,6 +687,8 @@ class GroupingEngine:
                             guard_blocks = (
                                 is_nonrecipe(da, fa)
                                 or is_nonrecipe(db, fb)
+                                or is_likely_reject(fa)
+                                or is_likely_reject(fb)
                                 or physical_conflict(ev)
                                 or starts_new_recipe(fa, fb, db)
                             )
@@ -682,7 +708,6 @@ class GroupingEngine:
                                         bonus = 0.03
                             if bonus > 0.0:
                                 p = min(0.98, p + bonus)
-
             ev.p_link = round(p, 4)
             links[edge] = ev.p_link
             pair_ev_by_edge[edge] = ev
@@ -757,8 +782,13 @@ class GroupingEngine:
                 cid = chain[0]
                 fp = fp_by_id.get(cid)
                 is_deg = bool(getattr(fp, "degraded", False))
+                likely_rej = bool(fp is not None and is_likely_reject(fp))
 
-                if not can_verify:
+                if likely_rej:
+                    sem_verified = bool(can_verify)
+                    action = "LIKELY_REJECT"
+                    deg_reason = None if can_verify else ("NO_LLM_CLIENT" if llm_client is None else "SET_VERIFY_DISABLED")
+                elif not can_verify:
                     sem_verified = False
                     action = "UNCERTAIN"
                     deg_reason = "NO_LLM_CLIENT" if llm_client is None else "SET_VERIFY_DISABLED"
@@ -799,13 +829,21 @@ class GroupingEngine:
                     semantic_score=1.0 if can_verify else None,
                     confidence=single_conf,
                     is_standalone=True,
-                    continuity_explanation=("Single-sided card classified as standalone recipe." if can_verify else "Unverified card proposal awaiting review.")
+                    continuity_explanation=(
+                        "Non-recipe or blank card flagged as likely reject."
+                        if likely_rej
+                        else (
+                            "Single-sided card classified as standalone recipe."
+                            if can_verify
+                            else "Unverified card proposal awaiting review."
+                        )
+                    )
                     + (f" Fitted P(standalone)={single_conf:.3f}." if single_conf is not None else ""),
                     recommended_action=action,
                     semantic_verified=sem_verified,
                     degraded_reason=deg_reason,
                 )
-                if single_conf is not None and single_conf < review_threshold:
+                if not likely_rej and single_conf is not None and single_conf < review_threshold:
                     needs_review_cards.add(cid)
                 proposals.append(prop)
 

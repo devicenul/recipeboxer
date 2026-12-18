@@ -12,7 +12,7 @@ import shutil
 import uuid
 import zipfile
 from pathlib import Path
-from typing import Any, AsyncGenerator, Dict, List, Optional
+from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple
 
 from pydantic import BaseModel, Field
 
@@ -36,6 +36,7 @@ from recipeboxer.agent.session import (
     get_session_manager,
 )
 from recipeboxer.config import DEFAULT_FLASH_MODEL, Settings, get_settings, has_usable_gemini_key
+from recipeboxer.correlation.guards import is_likely_reject
 from recipeboxer.exporter.curation import (
     CuratedCookbook,
     CuratedSection,
@@ -1375,13 +1376,40 @@ async def get_hitl_candidates(
 
     candidates: List[CorrelationCandidate] = []
 
-    # Check proposals for existing sequences containing this card
-    existing_proposals: Dict[str, CorrelationProposal] = {}
+    # Check proposals for existing sequences containing this card and map every card to its current proposal
+    existing_proposals: Dict[str, Any] = {}
+    card_proposal_map: Dict[str, Any] = {}
     for p in (session.proposals if session else []):
-        if target_card_id in p.ordered_card_ids:
-            for other_id in p.ordered_card_ids:
+        ordered = list(getattr(p, "ordered_card_ids", None) or [])
+        for cid in ordered:
+            prev = card_proposal_map.get(cid)
+            if prev is None or len(ordered) > len(getattr(prev, "ordered_card_ids", None) or []):
+                card_proposal_map[cid] = p
+        if target_card_id in ordered:
+            for other_id in ordered:
                 if other_id != target_card_id:
                     existing_proposals[other_id] = p
+
+    # Cached GroupingEngine pair evidence & verifications when available on session
+    cached_evidence_by_pair: Dict[Tuple[str, str], Any] = {}
+    cached_ver_by_pair: Dict[Tuple[str, str], Tuple[float, List[str], bool]] = {}
+    gr = getattr(session, "grouping_result", None) if session else None
+    if gr is not None:
+        for ev in getattr(gr, "evidence", None) or []:
+            a_id = getattr(ev, "a", None)
+            b_id = getattr(ev, "b", None)
+            if a_id and b_id:
+                cached_evidence_by_pair[(a_id, b_id)] = ev
+        for ver in getattr(gr, "verifications", None) or []:
+            anchor_id = getattr(ver, "anchor", None)
+            if not anchor_id:
+                continue
+            ver_conf = float(ver.confidence) if getattr(ver, "confidence", None) is not None else 0.0
+            ver_quotes = list(getattr(ver, "evidence_quotes", None) or [])
+            for cont_id in getattr(ver, "continuations", None) or []:
+                cached_ver_by_pair[(anchor_id, cont_id)] = (ver_conf, ver_quotes, True)
+            for rej_id in getattr(ver, "rejected", None) or []:
+                cached_ver_by_pair.setdefault((anchor_id, rej_id), (0.0, ver_quotes, False))
 
     # Iterate candidate cards
     all_cand_ids = [cid for cid in fingerprints.keys() if cid != target_card_id]
@@ -1396,17 +1424,64 @@ async def get_hitl_candidates(
         cand_img_path = f"/api/cards/{cand_id}/image?session_id={sid}"
 
         prop = existing_proposals.get(cand_id)
+        cand_prop = card_proposal_map.get(cand_id)
+        current_proposal_id = getattr(cand_prop, "proposal_id", None) if cand_prop is not None else None
+        current_group_size = (
+            max(1, len(getattr(cand_prop, "ordered_card_ids", None) or []))
+            if cand_prop is not None
+            else 1
+        )
+        content_category = getattr(fp_cand, "content_category", None) if fp_cand is not None else None
+        likely_reject = bool(
+            (fp_cand is not None and is_likely_reject(fp_cand))
+            or (cand_prop is not None and getattr(cand_prop, "recommended_action", None) == "LIKELY_REJECT")
+        )
+
+        cached_ev = cached_evidence_by_pair.get((target_card_id, cand_id))
+        if cached_ev is None or getattr(cached_ev, "p_link", None) is None:
+            rev_ev = cached_evidence_by_pair.get((cand_id, target_card_id))
+            if rev_ev is not None and getattr(rev_ev, "p_link", None) is not None:
+                cached_ev = rev_ev
+        cached_p: Optional[float] = (
+            max(0.0, min(1.0, float(cached_ev.p_link)))
+            if (cached_ev is not None and getattr(cached_ev, "p_link", None) is not None)
+            else None
+        )
+        cached_ver = cached_ver_by_pair.get((target_card_id, cand_id)) or cached_ver_by_pair.get((cand_id, target_card_id))
 
         if fp_front and fp_cand:
             s_color = calculate_color_similarity(fp_front.paper_color, fp_cand.paper_color)
             s_ruling = calculate_ruling_similarity(fp_front.ruling, fp_cand.ruling)
             s_ink = calculate_ink_similarity(fp_front.ink, fp_cand.ink)
             s_stain = calculate_stain_similarity(fp_front.artifacts, fp_cand.artifacts)
-            s_heur = calculate_heuristic_distance(fp_front, fp_cand)
+            if cached_p is not None:
+                s_heur = round(cached_p, 4)
+            else:
+                s_heur = calculate_heuristic_distance(fp_front, fp_cand)
 
-            s_sem = prop.semantic_score if prop else 0.0
-            comp_score = prop.confidence if prop else s_heur
-            snippet = prop.continuity_explanation if prop and prop.continuity_explanation else "Stage 1 visual continuity matched."
+            if prop is not None and getattr(prop, "semantic_score", None) is not None:
+                s_sem = float(prop.semantic_score)
+            elif cached_ver is not None:
+                s_sem = float(cached_ver[0]) if cached_ver[2] else 0.0
+            else:
+                s_sem = 0.0
+
+            if prop is not None and getattr(prop, "confidence", None) is not None:
+                comp_score = float(prop.confidence)
+            elif cached_p is not None:
+                comp_score = round(cached_p, 4)
+            else:
+                comp_score = s_heur
+
+            if prop is not None and getattr(prop, "continuity_explanation", None):
+                snippet = prop.continuity_explanation
+            elif cached_ver is not None and cached_ver[2] and cached_ver[1]:
+                snippet = "Verified quotes: " + "; ".join(f'"{q}"' for q in cached_ver[1][:2])
+            elif cached_p is not None:
+                gate_note = f" (gated: {cached_ev.gate})" if getattr(cached_ev, "gate", None) else ""
+                snippet = f"GroupingEngine pair score ({cached_p:.2f}){gate_note}."
+            else:
+                snippet = "Stage 1 visual continuity matched."
 
             breakdown = CandidateScoreBreakdown(
                 paper_color_score=s_color,
@@ -1428,22 +1503,61 @@ async def get_hitl_candidates(
                 composite_score=comp_score,
                 reasoning_snippet=snippet,
                 score_breakdown=breakdown,
+                current_proposal_id=current_proposal_id,
+                current_group_size=current_group_size,
+                likely_reject=likely_reject,
+                content_category=content_category,
             )
         elif prop:
+            p_heur = float(getattr(prop, "heuristic_score", 0.0) or 0.0)
+            p_sem = float(prop.semantic_score) if getattr(prop, "semantic_score", None) is not None else 0.0
+            p_conf = float(prop.confidence) if getattr(prop, "confidence", None) is not None else p_heur
             breakdown = CandidateScoreBreakdown(
-                composite_heuristic_score=prop.heuristic_score,
-                semantic_score=prop.semantic_score,
-                overall_score=prop.confidence,
+                composite_heuristic_score=p_heur,
+                semantic_score=p_sem,
+                overall_score=p_conf,
             )
             candidate = CorrelationCandidate(
                 candidate_card_id=cand_id,
                 candidate_image_path=cand_img_path,
-                score=prop.confidence,
-                heuristic_score=prop.heuristic_score,
-                semantic_score=prop.semantic_score,
-                composite_score=prop.confidence,
+                score=p_conf,
+                heuristic_score=p_heur,
+                semantic_score=p_sem,
+                composite_score=p_conf,
                 reasoning_snippet=prop.continuity_explanation,
                 score_breakdown=breakdown,
+                current_proposal_id=current_proposal_id,
+                current_group_size=current_group_size,
+                likely_reject=likely_reject,
+                content_category=content_category,
+            )
+        elif cached_p is not None:
+            s_heur = round(cached_p, 4)
+            s_sem = float(cached_ver[0]) if (cached_ver is not None and cached_ver[2]) else 0.0
+            gate_note = f" (gated: {cached_ev.gate})" if getattr(cached_ev, "gate", None) else ""
+            snippet = (
+                "Verified quotes: " + "; ".join(f'"{q}"' for q in cached_ver[1][:2])
+                if (cached_ver is not None and cached_ver[2] and cached_ver[1])
+                else f"GroupingEngine pair score ({cached_p:.2f}){gate_note}."
+            )
+            breakdown = CandidateScoreBreakdown(
+                composite_heuristic_score=s_heur,
+                semantic_score=s_sem,
+                overall_score=s_heur,
+            )
+            candidate = CorrelationCandidate(
+                candidate_card_id=cand_id,
+                candidate_image_path=cand_img_path,
+                score=s_heur,
+                heuristic_score=s_heur,
+                semantic_score=s_sem,
+                composite_score=s_heur,
+                reasoning_snippet=snippet,
+                score_breakdown=breakdown,
+                current_proposal_id=current_proposal_id,
+                current_group_size=current_group_size,
+                likely_reject=likely_reject,
+                content_category=content_category,
             )
         else:
             candidate = CorrelationCandidate(
@@ -1455,12 +1569,16 @@ async def get_hitl_candidates(
                 composite_score=0.50,
                 reasoning_snippet="Alternate scan in current deck.",
                 score_breakdown=CandidateScoreBreakdown(composite_heuristic_score=0.5, overall_score=0.5),
+                current_proposal_id=current_proposal_id,
+                current_group_size=current_group_size,
+                likely_reject=likely_reject,
+                content_category=content_category,
             )
 
         candidates.append(candidate)
 
-    # Sort candidates descending by confidence score
-    candidates.sort(key=lambda c: c.score, reverse=True)
+    # Sort normal candidates descending by confidence score, with likely_reject candidates demoted to the end
+    candidates.sort(key=lambda c: (c.likely_reject, -c.score))
 
     return CandidateListResponse(
         session_id=sid,
@@ -1527,6 +1645,26 @@ async def approve_hitl(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Cannot approve session in state '{session.state.value}'",
         )
+
+    # Guard: prevent the same card_id from appearing in multiple non-rejected approved recipes
+    seen_approved_cards: Dict[str, str] = {}
+    for approval in payload.approvals:
+        is_rejected = (
+            approval.decision == HITLDecision.REJECT
+            or bool(getattr(approval, "is_rejected", False))
+        )
+        if is_rejected:
+            continue
+        for cid in dict.fromkeys(approval.ordered_card_ids):
+            if cid in seen_approved_cards:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        f"Duplicate card_id '{cid}' across multiple non-rejected approvals "
+                        f"('{seen_approved_cards[cid]}' and '{approval.proposal_id}')."
+                    ),
+                )
+            seen_approved_cards[cid] = approval.proposal_id
 
     try:
         session.submit_approval(

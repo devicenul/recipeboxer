@@ -54,7 +54,7 @@ class CorrelationProposal(BaseModel):
     )
     recommended_action: str = Field(
         default="SEQUENCE",
-        description="Recommended action: SEQUENCE, PAIR, STANDALONE, UNCERTAIN, or REJECT",
+        description="Recommended action: SEQUENCE, PAIR, STANDALONE, UNCERTAIN, LIKELY_REJECT, or REJECT",
     )
     semantic_verified: bool = Field(
         default=True,

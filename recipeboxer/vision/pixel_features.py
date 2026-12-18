@@ -518,6 +518,13 @@ def compute_pixel_features(
     card_lum = 0.299 * card_rgb[:, :, 0] + 0.587 * card_rgb[:, :, 1] + 0.114 * card_rgb[:, :, 2]
     paper_median_lum = float(np.median(card_lum))
 
+    # Fraction of non-background / high-contrast pixels (deterministic blank-card signal)
+    if card_lum.size > 0:
+        high_contrast_mask = np.abs(card_lum - paper_median_lum) > 25.0
+        ink_density = round(float(np.mean(high_contrast_mask)), 6)
+    else:
+        ink_density = 0.0
+
 
     # Non-ink mask: pixels close to the background substrate
     non_ink_mask = card_lum >= max(40.0, paper_median_lum - 12.0)
@@ -571,4 +578,5 @@ def compute_pixel_features(
         deskew_angle_deg=deskew_angle,
         crop_box=crop_box,
         stain_mask_ref=stain_mask_ref,
+        ink_density=ink_density,
     )
