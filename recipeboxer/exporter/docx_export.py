@@ -18,6 +18,13 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 from PIL import Image
 
 from recipeboxer.exporter.curation import CuratedCookbook, CuratedSection, GroupingPreset
+from recipeboxer.exporter.image_utils import (
+    bbox_to_key,
+    crop_image_bytes_to_bbox,
+    format_region_caption,
+    get_region_bbox,
+    get_region_for_card,
+)
 from recipeboxer.models.recipe import RecipeSchema
 
 logger = logging.getLogger(__name__)
@@ -59,9 +66,15 @@ def _escape_xml(text: str) -> str:
 class DocxExporter:
     """Builds standard OpenXML .docx cookbook documents from RecipeSchema collections."""
 
-    def __init__(self, encoding: str = "utf-8", include_transcription_notes: bool = False) -> None:
+    def __init__(
+        self,
+        encoding: str = "utf-8",
+        include_transcription_notes: bool = False,
+        crop_multi_recipe_images: bool = True,
+    ) -> None:
         self.encoding = encoding
         self.include_transcription_notes = include_transcription_notes
+        self.crop_multi_recipe_images = crop_multi_recipe_images
 
     def _build_content_types_xml(self, media_files: List[Tuple[str, str, bytes]]) -> str:
         """Generates [Content_Types].xml for the docx package."""
@@ -221,12 +234,14 @@ class DocxExporter:
     def _build_document_xml(
         self,
         recipes: List[RecipeSchema],
-        image_map: Dict[str, Tuple[Any, ...]],  # card_id -> (rel_id, media_target, cx, cy)
+        image_map: Dict[Any, Tuple[Any, ...]],  # (card_id, bbox_key) or card_id -> (rel_id, media_target, cx, cy)
         curation: Optional[CuratedCookbook] = None,
         include_transcription_notes: Optional[bool] = None,
+        crop_multi_recipe_images: Optional[bool] = None,
     ) -> str:
         """Constructs word/document.xml with heirloom cookbook formatting, TOC, and section dividers."""
         inc_notes = self.include_transcription_notes if include_transcription_notes is None else include_transcription_notes
+        crop_enabled = self.crop_multi_recipe_images if crop_multi_recipe_images is None else crop_multi_recipe_images
         p_elements: List[str] = []
         doc_img_counter = 1
 
@@ -471,25 +486,33 @@ class DocxExporter:
 </w:p>""")
 
                 # 7. Embedded Card Scans
-                recipe_imgs: List[Tuple[str, str, int, int]] = []  # (card_id, rel_id, cx, cy)
+                recipe_imgs: List[Tuple[str, str, int, int, Optional[Any]]] = []  # (card_id, rel_id, cx, cy, region)
                 for cid in recipe.card_ids:
-                    if cid in image_map:
-                        img_info = image_map[cid]
+                    region = get_region_for_card(recipe, cid)
+                    bbox = get_region_bbox(region) if (crop_enabled and region is not None) else None
+                    map_key = (cid, bbox_to_key(bbox))
+                    img_info = image_map.get(map_key) or image_map.get(cid)
+                    if img_info is not None:
                         rel_id = img_info[0]
                         cx = img_info[2] if len(img_info) > 2 else MAX_EMU_WIDTH
                         cy = img_info[3] if len(img_info) > 3 else MAX_EMU_HEIGHT
-                        recipe_imgs.append((cid, rel_id, cx, cy))
+                        recipe_imgs.append((cid, rel_id, cx, cy, region))
 
                 if recipe_imgs:
                     p_elements.append("""<w:p>
   <w:pPr><w:pStyle w:val="Heading3"/></w:pPr>
   <w:r><w:t>Archival Card Scans</w:t></w:r>
 </w:p>""")
-                    for c_num, (cid, rel_id, cx, cy) in enumerate(recipe_imgs, start=1):
+                    for c_num, (cid, rel_id, cx, cy, region) in enumerate(recipe_imgs, start=1):
                         draw_xml = self._generate_drawing_xml(rel_id, doc_img_counter, cx=cx, cy=cy)
                         doc_img_counter += 1
                         p_elements.append(f"<w:p>{draw_xml}</w:p>")
-                        caption_esc = _escape_xml(f"Figure {c_num}: Original Scanned Card ({cid})")
+                        caption_text = (
+                            f"Figure {c_num}: {format_region_caption(cid, region)}"
+                            if region is not None
+                            else f"Figure {c_num}: Original Scanned Card ({cid})"
+                        )
+                        caption_esc = _escape_xml(caption_text)
                         p_elements.append(f"""<w:p>
   <w:pPr><w:jc w:val="center"/><w:spacing w:after="160"/></w:pPr>
   <w:r><w:rPr><w:i/><w:sz w:val="18"/><w:color w:val="777777"/></w:rPr><w:t>{caption_esc}</w:t></w:r>
@@ -522,9 +545,11 @@ class DocxExporter:
         image_resolver: Optional[Callable[[str], Optional[Union[str, Path, bytes]]]] = None,
         curation: Optional[CuratedCookbook] = None,
         include_transcription_notes: Optional[bool] = None,
+        crop_multi_recipe_images: Optional[bool] = None,
     ) -> bytes:
         """Serializes RecipeSchema models into a standalone OpenXML .docx file bytes."""
         inc_notes = self.include_transcription_notes if include_transcription_notes is None else include_transcription_notes
+        crop_enabled = self.crop_multi_recipe_images if crop_multi_recipe_images is None else crop_multi_recipe_images
         if curation:
             recipe_list = curation.all_recipes
         else:
@@ -532,13 +557,16 @@ class DocxExporter:
 
         media_files: List[Tuple[str, str, bytes]] = []  # (filename, rel_id, bytes)
         image_relationships: List[Tuple[str, str]] = []  # (rel_id, target)
-        image_map: Dict[str, Tuple[str, str, int, int]] = {}  # card_id -> (rel_id, target, cx, cy)
+        image_map: Dict[Tuple[str, Optional[Tuple[float, float, float, float]]], Tuple[str, str, int, int]] = {}
 
         if image_resolver:
             img_idx = 1
             for recipe in recipe_list:
                 for cid in recipe.card_ids:
-                    if cid in image_map:
+                    region = get_region_for_card(recipe, cid)
+                    bbox = get_region_bbox(region) if (crop_enabled and region is not None) else None
+                    map_key = (cid, bbox_to_key(bbox))
+                    if map_key in image_map:
                         continue
                     resolved = image_resolver(cid)
                     if resolved is None:
@@ -556,6 +584,13 @@ class DocxExporter:
                             ext = p.suffix.lstrip(".").lower() or "jpg"
 
                     if img_bytes:
+                        if bbox is not None:
+                            img_bytes = crop_image_bytes_to_bbox(img_bytes, bbox)
+                        if img_bytes.startswith(b"\x89PNG"):
+                            ext = "png"
+                        elif img_bytes.startswith(b"\xff\xd8"):
+                            ext = "jpg"
+
                         filename = f"image_{img_idx}.{ext}"
                         rel_id = f"rIdImg{img_idx}"
                         target = f"media/{filename}"
@@ -575,7 +610,7 @@ class DocxExporter:
 
                         media_files.append((filename, rel_id, img_bytes))
                         image_relationships.append((rel_id, target))
-                        image_map[cid] = (rel_id, target, cx, cy)
+                        image_map[map_key] = (rel_id, target, cx, cy)
                         img_idx += 1
 
         # Build XML components
@@ -588,6 +623,7 @@ class DocxExporter:
             image_map,
             curation=curation,
             include_transcription_notes=inc_notes,
+            crop_multi_recipe_images=crop_enabled,
         )
 
         # Pack into ZIP archive (.docx)
@@ -611,6 +647,7 @@ class DocxExporter:
         image_resolver: Optional[Callable[[str], Optional[Union[str, Path, bytes]]]] = None,
         curation: Optional[CuratedCookbook] = None,
         include_transcription_notes: Optional[bool] = None,
+        crop_multi_recipe_images: Optional[bool] = None,
     ) -> Path:
         """Writes .docx cookbook to file on disk."""
         path = Path(output_path).resolve()
@@ -620,6 +657,7 @@ class DocxExporter:
             image_resolver=image_resolver,
             curation=curation,
             include_transcription_notes=include_transcription_notes,
+            crop_multi_recipe_images=crop_multi_recipe_images,
         )
         path.write_bytes(docx_bytes)
         count = curation.total_recipe_count if curation else (1 if isinstance(recipes, RecipeSchema) else len(recipes))
@@ -632,12 +670,17 @@ def export_recipes_to_docx(
     image_resolver: Optional[Callable[[str], Optional[Union[str, Path, bytes]]]] = None,
     curation: Optional[CuratedCookbook] = None,
     include_transcription_notes: bool = False,
+    crop_multi_recipe_images: bool = True,
 ) -> bytes:
     """Convenience helper to export recipes as .docx binary bytes."""
-    return DocxExporter(include_transcription_notes=include_transcription_notes).export_to_bytes(
+    return DocxExporter(
+        include_transcription_notes=include_transcription_notes,
+        crop_multi_recipe_images=crop_multi_recipe_images,
+    ).export_to_bytes(
         recipes,
         image_resolver=image_resolver,
         curation=curation,
         include_transcription_notes=include_transcription_notes,
+        crop_multi_recipe_images=crop_multi_recipe_images,
     )
 

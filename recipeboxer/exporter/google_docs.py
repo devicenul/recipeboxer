@@ -14,11 +14,18 @@ import json
 import logging
 from pathlib import Path
 import re
-from typing import Any, Callable, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 import httpx
 
 from recipeboxer.exporter.curation import CuratedCookbook, CuratedSection, GroupingPreset
+from recipeboxer.exporter.image_utils import (
+    bbox_to_key,
+    crop_image_bytes_to_bbox,
+    format_region_caption,
+    get_region_bbox,
+    get_region_for_card,
+)
 from recipeboxer.models.recipe import RecipeSchema
 
 logger = logging.getLogger(__name__)
@@ -27,9 +34,15 @@ logger = logging.getLogger(__name__)
 class GoogleDocsExporter:
     """Serializes RecipeSchema collections into Google Docs batch update requests, JSON and HTML archives."""
 
-    def __init__(self, encoding: str = "utf-8", include_transcription_notes: bool = False) -> None:
+    def __init__(
+        self,
+        encoding: str = "utf-8",
+        include_transcription_notes: bool = False,
+        crop_multi_recipe_images: bool = True,
+    ) -> None:
         self.encoding = encoding
         self.include_transcription_notes = include_transcription_notes
+        self.crop_multi_recipe_images = crop_multi_recipe_images
 
     def build_batch_update_requests(
         self,
@@ -38,6 +51,8 @@ class GoogleDocsExporter:
         include_page_breaks: bool = True,
         curation: Optional[CuratedCookbook] = None,
         include_transcription_notes: Optional[bool] = None,
+        crop_multi_recipe_images: Optional[bool] = None,
+        _region_image_map: Optional[Dict[Tuple[str, Optional[Tuple[float, float, float, float]]], str]] = None,
     ) -> List[Dict[str, Any]]:
         """Constructs ordered Google Docs API batchUpdate requests for the given recipes.
 
@@ -53,6 +68,7 @@ class GoogleDocsExporter:
             updateParagraphStyle, insertPageBreak, insertInlineImage, etc.).
         """
         inc_notes = self.include_transcription_notes if include_transcription_notes is None else include_transcription_notes
+        crop_enabled = self.crop_multi_recipe_images if crop_multi_recipe_images is None else crop_multi_recipe_images
         if curation:
             recipe_list = curation.all_recipes
         else:
@@ -616,14 +632,21 @@ class GoogleDocsExporter:
                         current_index += 1
 
                 # 7. Embedded Card Scans (front, back, attachments)
-                card_images: List[str] = []
-                if image_resolver:
+                card_images: List[Tuple[str, Optional[str], Optional[Any]]] = []
+                if image_resolver or _region_image_map is not None:
                     for cid in recipe.card_ids:
-                        resolved = image_resolver(cid)
+                        region = get_region_for_card(recipe, cid)
+                        bbox = get_region_bbox(region) if (crop_enabled and region is not None) else None
+                        map_key = (cid, bbox_to_key(bbox))
+                        resolved: Optional[Union[str, Path, bytes]] = None
+                        if _region_image_map is not None and map_key in _region_image_map:
+                            resolved = _region_image_map[map_key]
+                        elif image_resolver:
+                            resolved = image_resolver(cid)
                         if resolved:
-                            card_images.append(str(resolved))
+                            card_images.append((str(resolved), cid, region))
                 if not card_images and recipe.image_urls:
-                    card_images.extend(recipe.image_urls)
+                    card_images.extend((url, None, None) for url in recipe.image_urls)
 
                 if card_images:
                     scans_heading = "Archival Card Scans\n"
@@ -644,7 +667,7 @@ class GoogleDocsExporter:
                     })
                     current_index = sh_end
 
-                    for img_uri in card_images:
+                    for img_uri, cid, region in card_images:
                         requests.append({
                             "insertInlineImage": {
                                 "location": {"index": current_index},
@@ -663,6 +686,27 @@ class GoogleDocsExporter:
                             }
                         })
                         current_index += 1
+                        if region is not None and cid is not None:
+                            cap_text = f"{format_region_caption(cid, region)}\n"
+                            cap_start = current_index
+                            cap_end = cap_start + len(cap_text)
+                            requests.append({
+                                "insertText": {
+                                    "location": {"index": cap_start},
+                                    "text": cap_text,
+                                }
+                            })
+                            requests.append({
+                                "updateTextStyle": {
+                                    "range": {"startIndex": cap_start, "endIndex": cap_end - 1},
+                                    "textStyle": {
+                                        "italic": True,
+                                        "fontSize": {"magnitude": 9, "unit": "PT"},
+                                    },
+                                    "fields": "italic,fontSize",
+                                }
+                            })
+                            current_index = cap_end
 
         return requests
 
@@ -673,6 +717,7 @@ class GoogleDocsExporter:
         image_resolver: Optional[Callable[[str], Optional[Union[str, Path, bytes]]]] = None,
         curation: Optional[CuratedCookbook] = None,
         include_transcription_notes: Optional[bool] = None,
+        crop_multi_recipe_images: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Exports Google Docs interchange document dictionary containing metadata and batch requests."""
         if curation:
@@ -684,6 +729,7 @@ class GoogleDocsExporter:
             image_resolver=image_resolver,
             curation=curation,
             include_transcription_notes=include_transcription_notes,
+            crop_multi_recipe_images=crop_multi_recipe_images,
         )
 
         return {
@@ -703,6 +749,7 @@ class GoogleDocsExporter:
         image_resolver: Optional[Callable[[str], Optional[Union[str, Path, bytes]]]] = None,
         curation: Optional[CuratedCookbook] = None,
         include_transcription_notes: Optional[bool] = None,
+        crop_multi_recipe_images: Optional[bool] = None,
     ) -> str:
         """Serializes Google Docs archive into JSON formatted string."""
         data = self.export_to_json_dict(
@@ -711,6 +758,7 @@ class GoogleDocsExporter:
             image_resolver=image_resolver,
             curation=curation,
             include_transcription_notes=include_transcription_notes,
+            crop_multi_recipe_images=crop_multi_recipe_images,
         )
         return json.dumps(data, indent=indent, ensure_ascii=False)
 
@@ -722,9 +770,11 @@ class GoogleDocsExporter:
         image_resolver: Optional[Callable[[str], Optional[Union[str, Path, bytes]]]] = None,
         curation: Optional[CuratedCookbook] = None,
         include_transcription_notes: Optional[bool] = None,
+        crop_multi_recipe_images: Optional[bool] = None,
     ) -> str:
         """Generates self-contained Google Docs compatible HTML interchange archive with TOC and dividers."""
         inc_notes = self.include_transcription_notes if include_transcription_notes is None else include_transcription_notes
+        crop_enabled = self.crop_multi_recipe_images if crop_multi_recipe_images is None else crop_multi_recipe_images
         if curation:
             recipe_list = curation.all_recipes
         else:
@@ -1098,20 +1148,43 @@ ol.direction-list li {
                     for c_idx, cid in enumerate(recipe.card_ids, start=1):
                         res = image_resolver(cid)
                         if res is not None:
+                            region = get_region_for_card(recipe, cid)
+                            bbox = get_region_bbox(region) if (crop_enabled and region is not None) else None
                             if isinstance(res, (bytes, bytearray)):
-                                b64 = base64.b64encode(res).decode("ascii")
-                                src = f"data:image/jpeg;base64,{b64}"
-                                resolved_images.append((src, f"Card Scan #{c_idx} ({cid})"))
+                                data = bytes(res)
+                                if bbox is not None:
+                                    data = crop_image_bytes_to_bbox(data, bbox)
+                                mime = "image/png" if data.startswith(b"\x89PNG") else "image/jpeg"
+                                b64 = base64.b64encode(data).decode("ascii")
+                                src = f"data:{mime};base64,{b64}"
+                                caption = (
+                                    f"Card Scan #{c_idx}: {format_region_caption(cid, region)}"
+                                    if region is not None
+                                    else f"Card Scan #{c_idx} ({cid})"
+                                )
+                                resolved_images.append((src, caption))
                             elif isinstance(res, (str, Path)):
                                 p = Path(res)
                                 if p.exists() and embed_images_base64:
                                     data = p.read_bytes()
-                                    mime = "image/png" if p.suffix.lower() == ".png" else "image/jpeg"
+                                    if bbox is not None:
+                                        data = crop_image_bytes_to_bbox(data, bbox)
+                                    mime = "image/png" if (data.startswith(b"\x89PNG") or p.suffix.lower() == ".png") else "image/jpeg"
                                     b64 = base64.b64encode(data).decode("ascii")
                                     src = f"data:{mime};base64,{b64}"
-                                    resolved_images.append((src, f"Card Scan #{c_idx} ({p.name})"))
+                                    caption = (
+                                        f"Card Scan #{c_idx}: {format_region_caption(cid, region)}"
+                                        if region is not None
+                                        else f"Card Scan #{c_idx} ({p.name})"
+                                    )
+                                    resolved_images.append((src, caption))
                                 else:
-                                    resolved_images.append((str(res), f"Card Scan #{c_idx}"))
+                                    caption = (
+                                        f"Card Scan #{c_idx}: {format_region_caption(cid, region)}"
+                                        if region is not None
+                                        else f"Card Scan #{c_idx}"
+                                    )
+                                    resolved_images.append((str(res), caption))
                 if not resolved_images and recipe.image_urls:
                     for c_idx, url in enumerate(recipe.image_urls, start=1):
                         resolved_images.append((url, f"Card Scan #{c_idx}"))
@@ -1140,6 +1213,7 @@ ol.direction-list li {
         image_resolver: Optional[Callable[[str], Optional[Union[str, Path, bytes]]]] = None,
         curation: Optional[CuratedCookbook] = None,
         include_transcription_notes: Optional[bool] = None,
+        crop_multi_recipe_images: Optional[bool] = None,
     ) -> Path:
         """Writes Google Docs archive to a JSON or HTML file on disk."""
         path = Path(output_path).resolve()
@@ -1152,6 +1226,7 @@ ol.direction-list li {
                 image_resolver=image_resolver,
                 curation=curation,
                 include_transcription_notes=include_transcription_notes,
+                crop_multi_recipe_images=crop_multi_recipe_images,
             )
         else:
             content = self.export_to_json_string(
@@ -1160,6 +1235,7 @@ ol.direction-list li {
                 image_resolver=image_resolver,
                 curation=curation,
                 include_transcription_notes=include_transcription_notes,
+                crop_multi_recipe_images=crop_multi_recipe_images,
             )
 
         path.write_text(content, encoding=self.encoding)
@@ -1175,6 +1251,7 @@ ol.direction-list li {
         image_resolver: Optional[Callable[[str], Optional[Union[str, Path, bytes]]]] = None,
         curation: Optional[CuratedCookbook] = None,
         include_transcription_notes: Optional[bool] = None,
+        crop_multi_recipe_images: Optional[bool] = None,
     ) -> bytes:
         """Serializes Google Docs archive into UTF-8 encoded bytes."""
         if as_html:
@@ -1184,6 +1261,7 @@ ol.direction-list li {
                 image_resolver=image_resolver,
                 curation=curation,
                 include_transcription_notes=include_transcription_notes,
+                crop_multi_recipe_images=crop_multi_recipe_images,
             ).encode(self.encoding)
         return self.export_to_json_string(
             recipes,
@@ -1191,6 +1269,7 @@ ol.direction-list li {
             image_resolver=image_resolver,
             curation=curation,
             include_transcription_notes=include_transcription_notes,
+            crop_multi_recipe_images=crop_multi_recipe_images,
         ).encode(self.encoding)
 
     def create_google_document(
@@ -1203,6 +1282,7 @@ ol.direction-list li {
         http_client: Optional[httpx.Client] = None,
         curation: Optional[CuratedCookbook] = None,
         include_transcription_notes: Optional[bool] = None,
+        crop_multi_recipe_images: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Creates an authentic Google Doc in the user's account using Google Docs & Drive APIs.
 
@@ -1271,10 +1351,15 @@ ol.direction-list li {
                 logger.warning(f"Could not initialize Google Drive folder '{drive_folder_name}': {e}")
 
             # Step 2: Upload Card Scan Images to Google Drive
-            drive_image_map: Dict[str, str] = {}
+            crop_enabled = self.crop_multi_recipe_images if crop_multi_recipe_images is None else crop_multi_recipe_images
+            drive_image_map: Dict[Tuple[str, Optional[Tuple[float, float, float, float]]], str] = {}
             for recipe in recipe_list:
                 for cid in recipe.card_ids:
-                    if cid in drive_image_map:
+                    region = get_region_for_card(recipe, cid)
+                    bbox = get_region_bbox(region) if (crop_enabled and region is not None) else None
+                    bbox_key = bbox_to_key(bbox)
+                    map_key = (cid, bbox_key)
+                    if map_key in drive_image_map:
                         continue
                     resolved = image_resolver(cid) if image_resolver else None
                     if resolved is None:
@@ -1282,7 +1367,7 @@ ol.direction-list li {
 
                     # If already a public web URL, use directly
                     if isinstance(resolved, str) and (resolved.startswith("http://") or resolved.startswith("https://")):
-                        drive_image_map[cid] = resolved
+                        drive_image_map[map_key] = resolved
                         continue
 
                     raw_bytes: Optional[bytes] = None
@@ -1301,7 +1386,20 @@ ol.direction-list li {
                     if not raw_bytes:
                         continue
 
-                    file_name = f"scan_{cid}.{file_ext}"
+                    if bbox is not None:
+                        raw_bytes = crop_image_bytes_to_bbox(raw_bytes, bbox)
+                        if raw_bytes.startswith(b"\x89PNG"):
+                            file_ext = "png"
+                            mime_type = "image/png"
+                        elif raw_bytes.startswith(b"\xff\xd8"):
+                            file_ext = "jpg"
+                            mime_type = "image/jpeg"
+
+                    region_id = (
+                        region.get("region_id") if isinstance(region, dict) else getattr(region, "region_id", None)
+                    ) if region is not None else None
+                    region_tag = re.sub(r"[^a-zA-Z0-9_-]", "", str(region_id or "crop"))[:20] if bbox_key is not None else ""
+                    file_name = f"scan_{cid}_{region_tag}.{file_ext}" if region_tag else f"scan_{cid}.{file_ext}"
                     try:
                         # Multipart upload to Google Drive
                         metadata: Dict[str, Any] = {"name": file_name}
@@ -1344,7 +1442,7 @@ ol.direction-list li {
                                     pass
 
                                 img_link = up_data.get("webContentLink") or f"https://drive.google.com/uc?export=view&id={file_id}"
-                                drive_image_map[cid] = img_link
+                                drive_image_map[map_key] = img_link
                         elif upload_resp.status_code == 401:
                             raise ValueError("Invalid or expired Google OAuth access token (401 Unauthorized)")
                         else:
@@ -1372,8 +1470,8 @@ ol.direction-list li {
 
             # Step 4: Build Batch Update Requests
             def drive_image_resolver(cid: str) -> Optional[Union[str, Path, bytes]]:
-                if cid in drive_image_map:
-                    return drive_image_map[cid]
+                if (cid, None) in drive_image_map:
+                    return drive_image_map[(cid, None)]
                 if image_resolver:
                     res = image_resolver(cid)
                     if isinstance(res, str) and (res.startswith("http://") or res.startswith("https://")):
@@ -1386,6 +1484,8 @@ ol.direction-list li {
                 include_page_breaks=True,
                 curation=curation,
                 include_transcription_notes=include_transcription_notes,
+                crop_multi_recipe_images=crop_enabled,
+                _region_image_map=drive_image_map,
             )
 
             # Step 5: Execute Batch Update Requests
@@ -1420,13 +1520,18 @@ def export_recipes_to_google_docs_batch_requests(
     image_resolver: Optional[Callable[[str], Optional[Union[str, Path, bytes]]]] = None,
     curation: Optional[CuratedCookbook] = None,
     include_transcription_notes: bool = False,
+    crop_multi_recipe_images: bool = True,
 ) -> List[Dict[str, Any]]:
     """Convenience helper to generate Google Docs API batchUpdate requests."""
-    return GoogleDocsExporter(include_transcription_notes=include_transcription_notes).build_batch_update_requests(
+    return GoogleDocsExporter(
+        include_transcription_notes=include_transcription_notes,
+        crop_multi_recipe_images=crop_multi_recipe_images,
+    ).build_batch_update_requests(
         recipes,
         image_resolver=image_resolver,
         curation=curation,
         include_transcription_notes=include_transcription_notes,
+        crop_multi_recipe_images=crop_multi_recipe_images,
     )
 
 
@@ -1436,14 +1541,19 @@ def export_recipes_to_google_docs_json(
     image_resolver: Optional[Callable[[str], Optional[Union[str, Path, bytes]]]] = None,
     curation: Optional[CuratedCookbook] = None,
     include_transcription_notes: bool = False,
+    crop_multi_recipe_images: bool = True,
 ) -> str:
     """Convenience helper to export Google Docs JSON archive string."""
-    return GoogleDocsExporter(include_transcription_notes=include_transcription_notes).export_to_json_string(
+    return GoogleDocsExporter(
+        include_transcription_notes=include_transcription_notes,
+        crop_multi_recipe_images=crop_multi_recipe_images,
+    ).export_to_json_string(
         recipes,
         title=title,
         image_resolver=image_resolver,
         curation=curation,
         include_transcription_notes=include_transcription_notes,
+        crop_multi_recipe_images=crop_multi_recipe_images,
     )
 
 
@@ -1453,14 +1563,19 @@ def export_recipes_to_google_docs_html(
     image_resolver: Optional[Callable[[str], Optional[Union[str, Path, bytes]]]] = None,
     curation: Optional[CuratedCookbook] = None,
     include_transcription_notes: bool = False,
+    crop_multi_recipe_images: bool = True,
 ) -> str:
     """Convenience helper to export Google Docs HTML archive string."""
-    return GoogleDocsExporter(include_transcription_notes=include_transcription_notes).export_to_html(
+    return GoogleDocsExporter(
+        include_transcription_notes=include_transcription_notes,
+        crop_multi_recipe_images=crop_multi_recipe_images,
+    ).export_to_html(
         recipes,
         title=title,
         image_resolver=image_resolver,
         curation=curation,
         include_transcription_notes=include_transcription_notes,
+        crop_multi_recipe_images=crop_multi_recipe_images,
     )
 
 
@@ -1473,9 +1588,13 @@ def create_google_docs_archival_document(
     http_client: Optional[httpx.Client] = None,
     curation: Optional[CuratedCookbook] = None,
     include_transcription_notes: bool = False,
+    crop_multi_recipe_images: bool = True,
 ) -> Dict[str, Any]:
     """Convenience helper to create a real Google Doc in the user's account."""
-    return GoogleDocsExporter(include_transcription_notes=include_transcription_notes).create_google_document(
+    return GoogleDocsExporter(
+        include_transcription_notes=include_transcription_notes,
+        crop_multi_recipe_images=crop_multi_recipe_images,
+    ).create_google_document(
         access_token=access_token,
         recipes=recipes,
         title=title,
@@ -1484,6 +1603,7 @@ def create_google_docs_archival_document(
         http_client=http_client,
         curation=curation,
         include_transcription_notes=include_transcription_notes,
+        crop_multi_recipe_images=crop_multi_recipe_images,
     )
 
 

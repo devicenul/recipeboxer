@@ -7,6 +7,7 @@ and embedded card scans with captions.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import logging
 import math
@@ -17,6 +18,12 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 from PIL import Image, ImageOps
 
 from recipeboxer.exporter.curation import CuratedCookbook, CuratedSection, GroupingPreset
+from recipeboxer.exporter.image_utils import (
+    crop_image_bytes_to_bbox,
+    format_region_caption,
+    get_region_bbox,
+    get_region_for_card,
+)
 from recipeboxer.models.recipe import RecipeSchema
 
 logger = logging.getLogger(__name__)
@@ -202,9 +209,15 @@ def _wrap_text(text: str, max_chars_per_line: int) -> List[str]:
 class PdfExporter:
     """Archival cookbook PDF exporter with elegant typography and embedded card scans."""
 
-    def __init__(self, encoding: str = "utf-8", include_transcription_notes: bool = False) -> None:
+    def __init__(
+        self,
+        encoding: str = "utf-8",
+        include_transcription_notes: bool = False,
+        crop_multi_recipe_images: bool = True,
+    ) -> None:
         self.encoding = encoding
         self.include_transcription_notes = include_transcription_notes
+        self.crop_multi_recipe_images = crop_multi_recipe_images
 
     def _render_recipe_to_pages(
         self,
@@ -213,9 +226,14 @@ class PdfExporter:
         image_resolver: Optional[Callable[[str], Optional[Union[str, Path, bytes]]]],
         image_data_store: Dict[str, Tuple[int, int, bytes, str]],  # img_name -> (w, h, data, filter)
         include_transcription_notes: Optional[bool] = None,
+        image_hash_to_name: Optional[Dict[str, str]] = None,
+        crop_multi_recipe_images: Optional[bool] = None,
     ) -> None:
         """Lays out a single recipe across one or more pages with robust overflow protection."""
         inc_notes = self.include_transcription_notes if include_transcription_notes is None else include_transcription_notes
+        crop_enabled = self.crop_multi_recipe_images if crop_multi_recipe_images is None else crop_multi_recipe_images
+        if image_hash_to_name is None:
+            image_hash_to_name = {}
         canvas = _PdfCanvas(page_num=len(pages) + 1)
         pages.append(canvas)
 
@@ -449,17 +467,26 @@ class PdfExporter:
 
             for c_idx, (cid, raw_img_data) in enumerate(resolved_cards, start=1):
                 try:
-                    pil_img = Image.open(io.BytesIO(raw_img_data))
+                    region = get_region_for_card(recipe, cid)
+                    bbox = get_region_bbox(region) if (crop_enabled and region is not None) else None
+                    img_to_embed = crop_image_bytes_to_bbox(raw_img_data, bbox) if bbox is not None else raw_img_data
+
+                    pil_img = Image.open(io.BytesIO(img_to_embed))
                     pil_img = ImageOps.exif_transpose(pil_img).convert("RGB")
                     w_orig, h_orig = pil_img.size
 
-                    # Compress to JPEG
+                    # Compress to JPEG and deduplicate XObjects by SHA-256 digest
                     jpg_buf = io.BytesIO()
                     pil_img.save(jpg_buf, format="JPEG", quality=85)
                     jpg_bytes = jpg_buf.getvalue()
 
-                    img_name = f"Im{len(image_data_store) + 1}"
-                    image_data_store[img_name] = (w_orig, h_orig, jpg_bytes, "/DCTDecode")
+                    img_digest = hashlib.sha256(jpg_bytes).hexdigest()
+                    if img_digest in image_hash_to_name:
+                        img_name = image_hash_to_name[img_digest]
+                    else:
+                        img_name = f"Im{len(image_data_store) + 1}"
+                        image_hash_to_name[img_digest] = img_name
+                        image_data_store[img_name] = (w_orig, h_orig, jpg_bytes, "/DCTDecode")
 
                     # Scale image into target rectangle
                     max_w = min(CONTENT_WIDTH, 260.0)
@@ -471,8 +498,13 @@ class PdfExporter:
                     ensure_space(draw_h + 28.0, f"{recipe.title} - ARCHIVAL CARD SCANS (CONTINUED)")
 
                     canvas.draw_image(img_name, MARGIN_LEFT, y - draw_h, draw_w, draw_h)
+                    caption_text = (
+                        f"Scan #{c_idx}: {format_region_caption(cid, region)}"
+                        if region is not None
+                        else f"Scan #{c_idx}: {cid}"
+                    )
                     canvas.draw_text(
-                        f"Scan #{c_idx}: {cid}",
+                        caption_text,
                         MARGIN_LEFT,
                         y - draw_h - 10.0,
                         "F3",
@@ -620,6 +652,7 @@ class PdfExporter:
         image_resolver: Optional[Callable[[str], Optional[Union[str, Path, bytes]]]] = None,
         curation: Optional[CuratedCookbook] = None,
         include_transcription_notes: Optional[bool] = None,
+        crop_multi_recipe_images: Optional[bool] = None,
     ) -> bytes:
         """Generates print-ready PDF binary bytes adhering strictly to PDF 1.4 specification."""
         if curation:
@@ -628,6 +661,7 @@ class PdfExporter:
             recipe_list = [recipes] if isinstance(recipes, RecipeSchema) else list(recipes)
 
         image_data_store: Dict[str, Tuple[int, int, bytes, str]] = {}
+        image_hash_to_name: Dict[str, str] = {}
 
         if curation and curation.include_toc and curation.total_recipe_count > 0:
             # Deterministic 2-Pass Pagination Layout
@@ -653,6 +687,8 @@ class PdfExporter:
                         image_resolver=image_resolver,
                         image_data_store=image_data_store,
                         include_transcription_notes=include_transcription_notes,
+                        image_hash_to_name=image_hash_to_name,
+                        crop_multi_recipe_images=crop_multi_recipe_images,
                     )
 
             # Pass 2: Render TOC pages
@@ -679,6 +715,8 @@ class PdfExporter:
                         image_resolver=image_resolver,
                         image_data_store=image_data_store,
                         include_transcription_notes=include_transcription_notes,
+                        image_hash_to_name=image_hash_to_name,
+                        crop_multi_recipe_images=crop_multi_recipe_images,
                     )
             pages = body_pages
         else:
@@ -690,6 +728,8 @@ class PdfExporter:
                     image_resolver=image_resolver,
                     image_data_store=image_data_store,
                     include_transcription_notes=include_transcription_notes,
+                    image_hash_to_name=image_hash_to_name,
+                    crop_multi_recipe_images=crop_multi_recipe_images,
                 )
             pages = body_pages
 
@@ -808,6 +848,7 @@ class PdfExporter:
         image_resolver: Optional[Callable[[str], Optional[Union[str, Path, bytes]]]] = None,
         curation: Optional[CuratedCookbook] = None,
         include_transcription_notes: Optional[bool] = None,
+        crop_multi_recipe_images: Optional[bool] = None,
     ) -> Path:
         """Writes PDF cookbook to file on disk."""
         path = Path(output_path).resolve()
@@ -817,6 +858,7 @@ class PdfExporter:
             image_resolver=image_resolver,
             curation=curation,
             include_transcription_notes=include_transcription_notes,
+            crop_multi_recipe_images=crop_multi_recipe_images,
         )
         path.write_bytes(pdf_bytes)
         count = curation.total_recipe_count if curation else (1 if isinstance(recipes, RecipeSchema) else len(recipes))
@@ -829,12 +871,17 @@ def export_recipes_to_pdf(
     image_resolver: Optional[Callable[[str], Optional[Union[str, Path, bytes]]]] = None,
     curation: Optional[CuratedCookbook] = None,
     include_transcription_notes: bool = False,
+    crop_multi_recipe_images: bool = True,
 ) -> bytes:
     """Convenience helper to export recipes as .pdf binary bytes."""
-    return PdfExporter(include_transcription_notes=include_transcription_notes).export_to_bytes(
+    return PdfExporter(
+        include_transcription_notes=include_transcription_notes,
+        crop_multi_recipe_images=crop_multi_recipe_images,
+    ).export_to_bytes(
         recipes,
         image_resolver=image_resolver,
         curation=curation,
         include_transcription_notes=include_transcription_notes,
+        crop_multi_recipe_images=crop_multi_recipe_images,
     )
 

@@ -9,10 +9,15 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 import re
-from typing import Any, Callable, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 import yaml
 
 from recipeboxer.exporter.curation import CuratedCookbook, CuratedSection, GroupingPreset
+from recipeboxer.exporter.image_utils import (
+    format_region_caption,
+    get_region_for_card,
+    region_to_metadata_dict,
+)
 from recipeboxer.models.recipe import RecipeSchema
 
 logger = logging.getLogger(__name__)
@@ -58,6 +63,12 @@ class MarkdownExporter:
 
         if recipe.card_ids:
             fm["card_ids"] = list(recipe.card_ids)
+
+        card_regions = getattr(recipe, "card_regions", None) or []
+        if card_regions:
+            serialized_regions = [region_to_metadata_dict(r) for r in card_regions]
+            if serialized_regions:
+                fm["source_regions"] = serialized_regions
 
         if recipe.created_at:
             fm["date_created"] = recipe.created_at
@@ -190,19 +201,29 @@ class MarkdownExporter:
                 lines.append("")
 
         # Card Scans
-        card_scans: List[str] = []
+        card_scans: List[Tuple[str, str]] = []
+        scan_cids: List[str] = list(recipe.card_ids)
+        if not scan_cids:
+            for reg in getattr(recipe, "card_regions", None) or []:
+                pcid = reg.get("parent_card_id") if isinstance(reg, dict) else getattr(reg, "parent_card_id", None)
+                if pcid and pcid not in scan_cids:
+                    scan_cids.append(pcid)
+
         if image_resolver:
-            for cid in recipe.card_ids:
+            for cid in scan_cids:
                 res = image_resolver(cid)
                 if res:
-                    card_scans.append(str(res))
-        if not card_scans and recipe.card_ids:
-            card_scans.extend(recipe.card_ids)
+                    if isinstance(res, (bytes, bytearray)):
+                        card_scans.append((cid, cid))
+                    else:
+                        card_scans.append((cid, str(res)))
+        if not card_scans and scan_cids:
+            card_scans.extend((cid, cid) for cid in scan_cids)
 
         if card_scans:
             lines.append("## Archival Card Scans")
             lines.append("")
-            for scan_ref in card_scans:
+            for cid, scan_ref in card_scans:
                 fname = Path(scan_ref).name if "/" in scan_ref or "\\" in scan_ref else scan_ref
                 if not fname.lower().endswith((".jpg", ".png", ".jpeg", ".webp")):
                     fname = f"{fname}.jpg"
@@ -211,6 +232,10 @@ class MarkdownExporter:
                     lines.append(f"![[{fname}]]")
                 else:
                     lines.append(f"![Archival Card Scan]({scan_ref})")
+
+                region = get_region_for_card(recipe, cid)
+                if region is not None:
+                    lines.append(f"*{format_region_caption(cid, region)}*")
             lines.append("")
 
         return "\n".join(lines)
