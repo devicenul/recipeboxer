@@ -8,6 +8,7 @@ screening, multimodal set-level verification (SetVerifier), probability calibrat
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import math
@@ -22,19 +23,30 @@ from recipeboxer.ai.client import LLMClient
 from recipeboxer.config import get_settings
 from recipeboxer.correlation.background import DeckBackground
 from recipeboxer.correlation.calibration import DEFAULT_CALIBRATION_PATH, LinkCalibrator
-from recipeboxer.correlation.content import completeness_prior
+from recipeboxer.correlation.content import completeness_prior, content_tokens
 from recipeboxer.correlation.evidence import _compute_capture_gap, compute_raw_features, pair_evidence
 from recipeboxer.correlation.guards import (
     GATE_CAP,
     STRICT_MIN_SV_CONF,
     STRONG_MIN_SV_CONF,
     DomainSupport,
+    has_continuation_title,
     is_likely_reject,
     is_nonrecipe,
     physical_conflict,
     starts_new_recipe,
     sv_positive_ok,
     sv_quality,
+)
+from recipeboxer.correlation.linkmodel import (
+    _title_header_overlap,
+    _titles_conflict,
+    card_descriptor,
+    default_models,
+    link_feature_vector,
+    multi_feature_vector,
+    rank_feature_vector,
+    single_feature_vector,
 )
 from recipeboxer.correlation.optimizer import path_cover
 from recipeboxer.correlation.ranking import capture_order_indices, normalize_scan_order_mode
@@ -195,6 +207,8 @@ def _is_candidate_anchor(fp: VisualFingerprint) -> bool:
         return False
     if getattr(fp, "looks_like_back", False) is True:
         return False
+    if has_continuation_title(fp):
+        return False
     role_str = str(getattr(fp, "role", "")).upper()
     if "CONTINUATION" in role_str or "BACK" in role_str:
         return False
@@ -225,10 +239,10 @@ class GroupingEngine:
     POOL_M_FRAC = 0.2
     POOL_M_MAX = 30
     K_MIN = 3
-    K_MAX = 10
+    K_MAX = 12
     P_KEEP = 0.02
-    RESCUE_MAX_FRAC = 0.15
-    ANCHOR_EXT_P = 0.15
+    RESCUE_MAX_FRAC = 0.35
+    ANCHOR_EXT_P = 0.06
     RESCUE_CANDS = 6
     # The fitted up3 models were fit on decks of 30-260 cards. Tiny decks (where screening is moot
     # because every pair fits in the pool) are outside that domain: keep the legacy path there.
@@ -274,45 +288,195 @@ class GroupingEngine:
             return "strict_unconfirmed"
         return None
 
-    def _rescue_jobs(self, fps, fp_map, screening, verifications) -> List[Tuple[str, VisualFingerprint, List[VisualFingerprint]]]:
-        """Second-pass rescue for title-less fragments that no first-pass verification claimed.
+    @staticmethod
+    def _build_chain_context(chain: List[str], fp_map: Dict[str, VisualFingerprint]) -> str:
+        """Summarizes preceding faces ``chain[:-1]`` so tail SetVerifier calls see the recipe title/ingredients."""
+        if len(chain) < 2:
+            return ""
+        blocks: List[str] = []
+        total_chars = 0
+        for idx, cid in enumerate(chain[:-1]):
+            fp = fp_map.get(cid)
+            if fp is None:
+                continue
+            part_lines: List[str] = [f"Face {idx + 1}:"]
+            if fp.visible_title:
+                part_lines.append(f"Title: {fp.visible_title}")
+            ft = (getattr(fp, "full_transcript", None) or "").strip()
+            if ft:
+                excerpt = ft[:450] + ("..." if len(ft) > 450 else "")
+                part_lines.append(excerpt)
+            else:
+                boundary = [ln for ln in list(fp.first_lines or [])[:2] + list(fp.last_lines or [])[-2:] if ln]
+                if boundary:
+                    part_lines.append(" / ".join(boundary))
+            block = "\n".join(part_lines)
+            if total_chars + len(block) > 900 and blocks:
+                break
+            blocks.append(block)
+            total_chars += len(block)
+        return "\n---\n".join(blocks)
 
-        Each orphan is offered to its top-3 most likely predecessors (fitted rank model) that have not
-        already judged it and that do not already have a verified successor. Anchors are grouped,
-        ranked by their best candidate score and capped at RESCUE_MAX_FRACxN calls. Depends only on
-        first-pass results + rank model (no filenames, hashes or capture order).
+    def _rescue_jobs(
+        self,
+        fps,
+        fp_map,
+        screening,
+        verifications,
+        background: Optional[DeckBackground] = None,
+    ) -> Tuple[List[Tuple[str, VisualFingerprint, List[VisualFingerprint], Optional[str]]], Dict[str, str]]:
+        """Chain-aware Pass 2 continuation & orphan rescue verification jobs.
+
+        Reconstructs tentative Pass-1 chains and identifies unclaimed continuation orphans
+        (title-less fragments, explicit continuation-titled cards like ``Card 2: ... (cont.)``,
+        or directions-only backs/continuations). Matches each orphan against eligible chain tails
+        using title-header overlap, deck-IDF-weighted chain cross-references, and screening rank,
+        supplying preceding chain context when a tail has >= 2 faces.
         """
         claimed: Set[str] = set()
         has_succ: Set[str] = set()
         seen: Set[Tuple[str, str]] = set()
+        candidate_edges: List[Tuple[float, str, str]] = []
         for v in verifications:
             seq = [v.anchor] + list(v.continuations or [])
             claimed.update(seq[1:])
             has_succ.update(seq[:-1])
+            conf = float(v.confidence) if v.confidence is not None else 0.0
+            for idx in range(len(seq) - 1):
+                candidate_edges.append((conf, seq[idx], seq[idx + 1]))
             for c in list(v.continuations or []) + list(v.rejected or []):
                 seen.add((v.anchor, c))
+
+        # Reconstruct single-in/single-out tentative Pass-1 chains
+        succ_map: Dict[str, str] = {}
+        pred_map: Dict[str, str] = {}
+        for _conf, u, v_node in sorted(candidate_edges, key=lambda t: (-t[0], t[1], t[2])):
+            if u == v_node or u in succ_map or v_node in pred_map:
+                continue
+            # Cycle guard
+            cur = u
+            creates_cycle = False
+            while cur in pred_map:
+                cur = pred_map[cur]
+                if cur == v_node:
+                    creates_cycle = True
+                    break
+            if not creates_cycle:
+                succ_map[u] = v_node
+                pred_map[v_node] = u
+
+        chain_of: Dict[str, List[str]] = {}
+        for cid in fp_map:
+            if cid in chain_of or cid in pred_map:
+                continue
+            ch = [cid]
+            cur = cid
+            while cur in succ_map and succ_map[cur] not in ch:
+                cur = succ_map[cur]
+                ch.append(cur)
+            for node in ch:
+                chain_of[node] = ch
+        for cid in fp_map:
+            chain_of.setdefault(cid, [cid])
+
         incoming: Dict[str, List[Tuple[float, str]]] = {}
         for (a_id, b_id), z in screening.rank_logit.items():
             incoming.setdefault(b_id, []).append((z, a_id))
-        per_anchor: Dict[str, List[Tuple[float, str]]] = {}
+
+        deck_idf: Dict[str, float] = getattr(background, "deck_idf", None) or {}
+        tokens_by_id: Dict[str, Set[str]] = {
+            cid: set(content_tokens(fp)) for cid, fp in fp_map.items()
+        }
+        eligible_tails: List[str] = [
+            cid
+            for cid, fp in fp_map.items()
+            if cid not in has_succ
+            and not is_likely_reject(fp)
+            and not is_nonrecipe(screening.desc.get(cid) or {}, fp)
+        ]
+
+        per_anchor: Dict[str, List[Tuple[float, float, str]]] = {}
         for fp in fps:
             b_id = fp.card_id
             d = screening.desc.get(b_id) or {}
-            if b_id in claimed or d.get("has_title", 0.0) >= 1.0 or is_likely_reject(fp):
+            if b_id in claimed or is_likely_reject(fp) or is_nonrecipe(d, fp):
                 continue
-            preds = sorted(incoming.get(b_id, []), key=lambda t: (-t[0], t[1]))
-            for z, a_id in preds[:3]:
-                if (a_id, b_id) in seen or a_id in has_succ:
+            is_orphan_cont = (
+                d.get("has_title", 0.0) < 1.0
+                or has_continuation_title(fp)
+                or (
+                    d.get("dir_only", 0.0) >= 1.0
+                    and (d.get("back", 0.0) >= 1.0 or d.get("role_cont", 0.0) >= 1.0 or d.get("cut_start", 0.0) >= 1.0)
+                )
+            )
+            if not is_orphan_cont:
+                continue
+
+            b_toks = tokens_by_id.get(b_id, set())
+            b_w = sum(deck_idf.get(t, 1.0) for t in b_toks)
+            scored_tails: List[Tuple[float, float, str]] = []
+            for a_tail in eligible_tails:
+                if a_tail == b_id or (a_tail, b_id) in seen:
                     continue
-                per_anchor.setdefault(a_id, []).append((z, b_id))
+                ch = chain_of.get(a_tail, [a_tail])
+                if b_id in ch:
+                    continue
+                c_head = ch[0]
+                fp_head = fp_map.get(c_head)
+                fp_tail = fp_map.get(a_tail)
+                if fp_head is None or fp_tail is None:
+                    continue
+                if _titles_conflict(fp_head, fp) >= 0.5 or starts_new_recipe(fp_head, fp, d):
+                    continue
+
+                title_match = max(_title_header_overlap(fp_head, fp), _title_header_overlap(fp_tail, fp))
+                ch_toks: Set[str] = set()
+                for member in ch:
+                    ch_toks |= tokens_by_id.get(member, set())
+                common = ch_toks & b_toks
+                chain_xref = 0.0
+                if common and b_w > 0:
+                    w_common = sum(deck_idf.get(t, 1.0) for t in common)
+                    w_ch = sum(deck_idf.get(t, 1.0) for t in ch_toks)
+                    chain_xref = min(1.0, w_common / max(1e-6, min(w_ch, b_w)))
+
+                tail_p = screening.rank_p((a_tail, b_id)) or 0.0
+                head_p = (screening.rank_p((c_head, b_id)) or 0.0) if c_head != a_tail else 0.0
+                score = 3.0 * title_match + 1.5 * chain_xref + 1.5 * max(tail_p, head_p)
+                rl = screening.rank_logit.get((a_tail, b_id), -99.0)
+                if score > 0.08 or (d.get("has_title", 0.0) < 1.0 and (a_tail, b_id) in screening.rank_logit):
+                    scored_tails.append((score, rl, a_tail))
+
+            # Fallback to raw top incoming predecessors if title-less orphan had no positive tail score
+            if not scored_tails and d.get("has_title", 0.0) < 1.0:
+                for z, a_id in sorted(incoming.get(b_id, []), key=lambda t: (-t[0], t[1]))[:3]:
+                    if (a_id, b_id) in seen or a_id in has_succ:
+                        continue
+                    scored_tails.append((0.0, z, a_id))
+
+            scored_tails.sort(key=lambda t: (-t[0], -t[1], t[2]))
+            for score, rl, a_tail in scored_tails[:3]:
+                per_anchor.setdefault(a_tail, []).append((score, rl, b_id))
+
         cap = max(1, int(self.RESCUE_MAX_FRAC * len(fps)))
-        ranked = sorted(per_anchor.items(), key=lambda kv: (-max(z for z, _ in kv[1]), kv[0]))[:cap]
-        jobs = []
-        for a_id, lst in ranked:
-            cands = [fp_map[b] for _, b in sorted(lst, key=lambda t: (-t[0], t[1]))[: self.RESCUE_CANDS] if b in fp_map]
-            if a_id in fp_map and cands:
-                jobs.append((a_id, fp_map[a_id], cands))
-        return jobs
+        ranked = sorted(
+            per_anchor.items(),
+            key=lambda kv: (-max(t[0] for t in kv[1]), -max(t[1] for t in kv[1]), kv[0]),
+        )[:cap]
+        jobs: List[Tuple[str, VisualFingerprint, List[VisualFingerprint], Optional[str]]] = []
+        chain_head_by_tail: Dict[str, str] = {}
+        for a_tail, lst in ranked:
+            cands = [
+                fp_map[b]
+                for _, _, b in sorted(lst, key=lambda t: (-t[0], -t[1], t[2]))[: self.RESCUE_CANDS]
+                if b in fp_map
+            ]
+            if a_tail in fp_map and cands:
+                ch = chain_of.get(a_tail, [a_tail])
+                ctx = self._build_chain_context(ch, fp_map) if len(ch) >= 2 else None
+                jobs.append((a_tail, fp_map[a_tail], cands, ctx or None))
+                chain_head_by_tail[a_tail] = ch[0]
+        return jobs, chain_head_by_tail
 
     async def group(
         self,
@@ -483,10 +647,23 @@ class GroupingEngine:
         max_conc = max(1, int(getattr(eff_settings, "llm_max_concurrency", 8) or 8))
         sem = asyncio.Semaphore(max_conc)
 
-        async def _verify_one(job: Tuple[str, VisualFingerprint, List[VisualFingerprint]]):
-            anchor_id, anchor_fp, cand_fps = job
+        async def _verify_one(
+            job: Union[
+                Tuple[str, VisualFingerprint, List[VisualFingerprint]],
+                Tuple[str, VisualFingerprint, List[VisualFingerprint], Optional[str]],
+            ]
+        ):
+            if len(job) == 4:
+                anchor_id, anchor_fp, cand_fps, chain_ctx = job
+            else:
+                anchor_id, anchor_fp, cand_fps = job
+                chain_ctx = None
             async with sem:
                 try:
+                    if chain_ctx and "chain_context" in inspect.signature(verifier.verify).parameters:
+                        return anchor_id, await verifier.verify(
+                            anchor_fp, cand_fps, images=images, chain_context=chain_ctx
+                        )
                     return anchor_id, await verifier.verify(anchor_fp, cand_fps, images=images)
                 except BudgetExceeded:
                     raise
@@ -495,7 +672,12 @@ class GroupingEngine:
                     return anchor_id, None
 
         async def _run_verify_jobs(
-            verify_jobs: List[Tuple[str, VisualFingerprint, List[VisualFingerprint]]],
+            verify_jobs: Sequence[
+                Union[
+                    Tuple[str, VisualFingerprint, List[VisualFingerprint]],
+                    Tuple[str, VisualFingerprint, List[VisualFingerprint], Optional[str]],
+                ]
+            ],
         ) -> List[Tuple[str, Optional[SetVerification]]]:
             if not verify_jobs:
                 return []
@@ -506,7 +688,11 @@ class GroupingEngine:
             )
             if getattr(verifier_client, "use_batch_api", False) is True and hasattr(verifier, "verify_batch"):
                 try:
-                    batch_vers = await verifier.verify_batch(verify_jobs, images=images)
+                    normalized_for_batch = [
+                        (j if (len(j) == 4 and j[3]) else j[:3])
+                        for j in verify_jobs
+                    ]
+                    batch_vers = await verifier.verify_batch(normalized_for_batch, images=images)
                     return [(job[0], ver) for job, ver in zip(verify_jobs, batch_vers)]
                 except BudgetExceeded:
                     raise
@@ -515,6 +701,8 @@ class GroupingEngine:
                     return [(job[0], None) for job in verify_jobs]
             return list(await asyncio.gather(*(_verify_one(j) for j in verify_jobs)))
 
+        chain_head_by_tail: Dict[str, str] = {}
+        chain_ext_anchors: Set[str] = set()
         if can_verify:
             verifier = self.set_verifier or SetVerifier(llm_client=llm_client, settings=eff_settings)
             jobs: List[Tuple[str, VisualFingerprint, List[VisualFingerprint]]] = []
@@ -539,12 +727,8 @@ class GroupingEngine:
                     continue
                 (ext_jobs if is_ext else jobs).append((anchor_id, anchor_fp, cand_fps))
 
-            # Extension anchors are skipped when every candidate pair was already offered in the reverse
-            # direction by a primary anchor (the verifier judges set membership, so it has been examined).
-            offered = {(a, c.card_id) for a, _, cs in jobs for c in cs}
-            for anchor_id, anchor_fp, cand_fps in ext_jobs:
-                if any((c.card_id, anchor_id) not in offered for c in cand_fps):
-                    jobs.append((anchor_id, anchor_fp, cand_fps))
+            # Extension anchors can still precede a later card even when evaluated in reverse by a candidate.
+            jobs.extend(ext_jobs)
 
             results = await _run_verify_jobs(jobs)
             for anchor_id, ver in results:  # deterministic order (job order)
@@ -553,19 +737,21 @@ class GroupingEngine:
                 verifications.append(ver)
                 verification_by_anchor[anchor_id] = ver
 
-            # 3b. WP-UP3 orphan rescue: title-less fragments that no verification claimed are offered to
-            # their most likely predecessors (fitted rank model) in one extra, bounded verification round.
-            # Skipped when every first-pass verification failed (verifier unavailable / unusable).
+            # 3b. Chain-aware Pass 2 continuation & orphan rescue
             verifier_ok = bool(verifications) or not jobs
             if use_ranked and screening is not None and self.RESCUE_MAX_FRAC > 0 and verifier_ok and not strict_mode:
-                rescue_jobs = self._rescue_jobs(fps, fp_map, screening, verifications)
+                rescue_jobs, chain_head_by_tail = self._rescue_jobs(
+                    fps, fp_map, screening, verifications, background=background
+                )
+                chain_ext_anchors = {j[0] for j in rescue_jobs if len(j) == 4 and j[3]}
                 if rescue_jobs:
                     r_results = await _run_verify_jobs(rescue_jobs)
                     for anchor_id, ver in r_results:
                         if ver is None:
                             continue
                         rescue_verifications.append(ver)
-                        verification_by_anchor.setdefault(anchor_id, ver)
+                        if ver.continuations or anchor_id not in verification_by_anchor:
+                            verification_by_anchor[anchor_id] = ver
 
         # 4. Link probabilities
         calibrator = self.calibrator
@@ -585,6 +771,7 @@ class GroupingEngine:
         pos_direct: Set[Tuple[str, str]] = set()
         sv_seen: Set[Tuple[str, str]] = set()
         rescue_pos: Set[Tuple[str, str]] = set()
+        chain_ext_edges: Set[Tuple[str, str]] = set()
         pos_conf: Dict[Tuple[str, str], float] = {}
         sv_q: Dict[Tuple[str, str], Tuple[int, int, float]] = {}  # WP-UP4: quote quality of positive edges
 
@@ -597,6 +784,8 @@ class GroupingEngine:
                     pos_direct.add(e)
                 if is_rescue:
                     rescue_pos.add(e)
+                    if ver.anchor in chain_ext_anchors:
+                        chain_ext_edges.add(e)
                 if ver.confidence is not None:
                     pos_conf[e] = max(pos_conf.get(e, 0.0), float(ver.confidence))
                 q = sv_quality(ver)
@@ -604,10 +793,18 @@ class GroupingEngine:
                     sv_q[e] = q
             for c in list(ver.continuations or []) + list(ver.rejected or []):
                 sv_seen.add((ver.anchor, c))
+            anchor_fp_v = fp_map.get(ver.anchor)
+            reverse_safe_anchor = bool(
+                anchor_fp_v is not None
+                and _is_candidate_anchor(anchor_fp_v)
+                and (getattr(anchor_fp_v, "visible_title", None) or "").strip()
+                and not has_continuation_title(anchor_fp_v)
+            )
             for rej in (ver.rejected or []):
-                for s_node in seq:
+                for s_idx, s_node in enumerate(seq):
                     verified_negative_edges.add((s_node, rej))
-                    verified_negative_edges.add((rej, s_node))
+                    if s_idx == 0 and reverse_safe_anchor:
+                        verified_negative_edges.add((rej, s_node))
         n_into: Dict[str, int] = {}
         n_out: Dict[str, int] = {}
         for a_id, b_id in verified_positive_edges:
@@ -652,11 +849,32 @@ class GroupingEngine:
                 set_verified_outcome = True
             elif edge in verified_negative_edges:
                 set_verified_outcome = False
+            gate: Optional[str] = None
+            if guard_active:
+                gate = self._link_gate(edge, ev, fp_map, screening.desc, sv_q, rescue_pos, strict_mode)
             if use_ranked and can_verify:
+                eff_rl = rank_logit.get(edge, 0.0)
+                eff_pos_direct = edge in pos_direct
+                eff_pos_chain = edge in verified_positive_edges
+                if gate is None and edge in verified_positive_edges and not strict_mode:
+                    q_edge = sv_q.get(edge)
+                    if edge in chain_ext_edges and sv_positive_ok(q_edge, STRONG_MIN_SV_CONF):
+                        head_id = chain_head_by_tail.get(edge[0])
+                        if head_id:
+                            eff_rl = max(eff_rl, rank_logit.get((head_id, edge[1]), -12.0))
+                        eff_pos_direct = False
+                        eff_pos_chain = True
+                    elif (
+                        len(fps) >= 50
+                        and n_out.get(edge[0], 0) == 1
+                        and n_into.get(edge[1], 0) == 1
+                        and sv_positive_ok(q_edge, 0.85)
+                    ):
+                        eff_rl = max(eff_rl, -2.5)
                 vec = link_feature_vector(
-                    rank_logit.get(edge, 0.0),
-                    pos_direct=edge in pos_direct,
-                    pos_chain=edge in verified_positive_edges,
+                    eff_rl,
+                    pos_direct=eff_pos_direct,
+                    pos_chain=eff_pos_chain,
                     neg=edge in verified_negative_edges,
                     seen=edge in sv_seen or edge in verified_positive_edges,
                     conf=pos_conf.get(edge),
@@ -673,9 +891,7 @@ class GroupingEngine:
                 p = float(lm.predict_proba(vec)[0])
             else:
                 p = calibrator.predict(ev, set_verified=set_verified_outcome)
-            gate: Optional[str] = None
             if guard_active:
-                gate = self._link_gate(edge, ev, fp_map, screening.desc, sv_q, rescue_pos, strict_mode)
                 if gate is not None:
                     gate_counts[gate] = gate_counts.get(gate, 0) + 1
                     # RT3-07: record the gate so HITL evidence does not present the cap as a probability

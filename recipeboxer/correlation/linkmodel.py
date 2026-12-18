@@ -259,6 +259,36 @@ class LogisticModel:
     def predict_proba(self, X: np.ndarray) -> np.ndarray:
         return _sigmoid(self.logit(X) / max(1e-3, self.temperature))
 
+    def fit_temperature_from_logits(
+        self,
+        logits: np.ndarray,
+        y: np.ndarray,
+        w: Optional[np.ndarray] = None,
+        t_min: float = 0.25,
+        t_max: float = 6.0,
+    ) -> float:
+        """Fits positive temperature scaling (> 1 softens overconfident probabilities) on logits."""
+        z = np.asarray(logits, dtype=float)
+        yy = np.asarray(y, dtype=float)
+        if len(z) == 0 or not (0.0 < float(np.sum(yy)) < float(len(yy))):
+            return self.temperature
+        ww = np.ones(len(yy), dtype=float) if w is None else np.asarray(w, dtype=float)
+
+        def _nll(temp: float) -> float:
+            p = _sigmoid(z / max(1e-3, temp))
+            p = np.clip(p, 1e-6, 1.0 - 1e-6)
+            return float(-np.sum(ww * (yy * np.log(p) + (1.0 - yy) * np.log(1.0 - p))))
+
+        grid = np.geomspace(max(1e-2, t_min), max(t_min + 1e-2, t_max), 80)
+        best_t = float(min(grid, key=_nll))
+        # Fine local search around coarse optimum
+        lo = max(t_min, best_t * 0.8)
+        hi = min(t_max, best_t * 1.25)
+        fine = np.linspace(lo, hi, 40)
+        best_t = float(min(fine, key=_nll))
+        self.temperature = round(best_t, 6)
+        return self.temperature
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "names": self.names,
@@ -326,45 +356,115 @@ RECIPE_FEATURES: Tuple[str, ...] = (
     "group_logit", "group_conf_missing", "is_multi", "n_cards", "log_n_ing", "log_n_dir", "no_ing", "no_dir",
     "title_inferred", "n_warn", "n_warn_grounding", "n_warn_disagree", "n_warn_lowconf", "mean_line_conf",
     "min_line_conf",
+    "frac_illegible_lines", "has_handwritten", "min_ocr_conf", "any_degraded", "any_multi_crop",
 )
 
 
-def recipe_feature_vector(group_conf: Optional[float], recipe: Any, n_cards: int) -> np.ndarray:
-    """Generic extraction-quality signals of a structured recipe + its grouping confidence."""
-    ings, steps, confs = [], [], []
+def _line_is_illegible(line: Any) -> bool:
+    leg = getattr(line, "legibility", None)
+    leg_str = str(getattr(leg, "value", leg) or "").upper()
+    if leg_str in ("UNCERTAIN", "ILLEGIBLE"):
+        return True
+    orig = str(getattr(line, "original_text", "") or "").lower()
+    return "[illegible" in orig
+
+
+def recipe_feature_map(
+    group_conf: Optional[float],
+    recipe: Any,
+    n_cards: int,
+    *,
+    fps: Optional[Sequence[Any]] = None,
+) -> Dict[str, float]:
+    """Generic extraction-quality signals of a structured recipe, its grouping factor, and card signals."""
+    ings, steps, line_scores = [], [], []
+    n_illegible = 0
     for sec in (getattr(recipe, "sections", None) or []):
         for ing in (getattr(sec, "ingredients", None) or []):
             ings.append(ing)
+            if _line_is_illegible(ing):
+                n_illegible += 1
             c = getattr(ing, "confidence", None)
             if isinstance(c, (int, float)):
-                confs.append(float(c))
+                line_scores.append(float(c))
         for st in (getattr(sec, "steps", None) or []):
             steps.append(st)
+            if _line_is_illegible(st):
+                n_illegible += 1
             c = getattr(st, "confidence", None)
             if isinstance(c, (int, float)):
-                confs.append(float(c))
+                line_scores.append(float(c))
+
+    n_lines = len(ings) + len(steps)
+    mean_lc = float(np.mean(line_scores)) if line_scores else 0.5
+    min_lc = float(np.min(line_scores)) if line_scores else 0.5
+    frac_illegible = (n_illegible / n_lines) if n_lines > 0 else 0.0
+
+    ocr_scores: List[float] = []
+    has_hw = 0.0
+    any_deg = 0.0
+    any_crop = 0.0
+    for fp in (fps or ()):
+        ink_obj = getattr(fp, "ink", None)
+        ink_type_str = str(getattr(getattr(ink_obj, "ink_type", None), "value", getattr(ink_obj, "ink_type", "")) or "").upper()
+        script_str = str(getattr(fp, "script_descriptor", "") or "").lower()
+        if any(tok in ink_type_str for tok in ("PEN", "BALLPOINT", "PENCIL", "FELT_TIP", "HANDWRIT")) or any(
+            tok in script_str for tok in ("handwrit", "cursive", "pencil", "fountain", "ballpoint")
+        ):
+            has_hw = 1.0
+        oc = getattr(fp, "ocr_confidence", None)
+        if isinstance(oc, (int, float)):
+            ocr_scores.append(float(oc))
+        if getattr(fp, "degraded", False) or bool(getattr(fp, "degraded_reason", None)):
+            any_deg = 1.0
+        if getattr(fp, "contains_multiple_recipes", False):
+            any_crop = 1.0
+
     codes = [str(getattr(w, "code", "") or "").upper() for w in (getattr(recipe, "warnings", None) or [])]
-    return np.asarray([
-        _logit(group_conf) if group_conf is not None else 0.0,
-        0.0 if group_conf is not None else 1.0,
-        1.0 if n_cards > 1 else 0.0,
-        float(n_cards),
-        math.log1p(len(ings)),
-        math.log1p(len(steps)),
-        1.0 if not ings else 0.0,
-        1.0 if not steps else 0.0,
-        1.0 if getattr(recipe, "title_is_inferred", False) else 0.0,
-        float(len(codes)),
-        float(sum(1 for c in codes if "GROUND" in c)),
-        float(sum(1 for c in codes if "DISAGREE" in c or "CONSISTEN" in c)),
-        float(sum(1 for c in codes if "LOW_CONF" in c or "ILLEGIBLE" in c)),
-        float(np.mean(confs)) if confs else 0.5,
-        float(min(confs)) if confs else 0.5,
-    ], dtype=float)
+    return {
+        "group_logit": _logit(group_conf) if group_conf is not None else 0.0,
+        "group_conf_missing": 0.0 if group_conf is not None else 1.0,
+        "is_multi": 1.0 if n_cards > 1 else 0.0,
+        "n_cards": float(n_cards),
+        "log_n_ing": math.log1p(len(ings)),
+        "log_n_dir": math.log1p(len(steps)),
+        "no_ing": 1.0 if not ings else 0.0,
+        "no_dir": 1.0 if not steps else 0.0,
+        "title_inferred": 1.0 if getattr(recipe, "title_is_inferred", False) else 0.0,
+        "n_warn": float(len(codes)),
+        "n_warn_grounding": float(sum(1 for c in codes if "GROUND" in c)),
+        "n_warn_disagree": float(sum(1 for c in codes if "DISAGREE" in c or "CONSISTEN" in c)),
+        "n_warn_lowconf": float(sum(1 for c in codes if "LOW_CONF" in c or "ILLEGIBLE" in c)),
+        "mean_line_conf": mean_lc,
+        "min_line_conf": min_lc,
+        "frac_illegible_lines": float(frac_illegible),
+        "has_handwritten": has_hw,
+        "min_ocr_conf": float(min(ocr_scores)) if ocr_scores else min_lc,
+        "any_degraded": any_deg,
+        "any_multi_crop": any_crop,
+    }
 
 
-def recipe_confidence(group_conf: Optional[float], recipe: Any, n_cards: int,
-                      models: Optional["Up3Models"] = None) -> Optional[float]:
+def recipe_feature_vector(
+    group_conf: Optional[float],
+    recipe: Any,
+    n_cards: int,
+    *,
+    fps: Optional[Sequence[Any]] = None,
+) -> np.ndarray:
+    """Generic extraction-quality signals of a structured recipe + its grouping confidence."""
+    fmap = recipe_feature_map(group_conf, recipe, n_cards, fps=fps)
+    return np.asarray([fmap[k] for k in RECIPE_FEATURES], dtype=float)
+
+
+def recipe_confidence(
+    group_conf: Optional[float],
+    recipe: Any,
+    n_cards: int,
+    models: Optional["Up3Models"] = None,
+    *,
+    fps: Optional[Sequence[Any]] = None,
+) -> Optional[float]:
     """Scored recipe confidence (``recipes[].confidence`` in headless output).
 
     Semantics: probability that this predicted recipe is BOTH grouped correctly and extracted correctly
@@ -375,7 +475,10 @@ def recipe_confidence(group_conf: Optional[float], recipe: Any, n_cards: int,
     m = (models or default_models()).get("recipe")
     if m is None or group_conf is None:
         return group_conf
-    return round(float(m.predict_proba(recipe_feature_vector(group_conf, recipe, n_cards))[0]), 4)
+    fmap = recipe_feature_map(group_conf, recipe, n_cards, fps=fps)
+    # Align columns by model.names so 15-feature legacy bundles and refitted 20-feature bundles both work cleanly.
+    X = np.asarray([[fmap.get(name, 0.0) for name in m.names]], dtype=float)
+    return round(float(m.predict_proba(X)[0]), 4)
 
 
 # ----------------------------------------------------------------------------------------------

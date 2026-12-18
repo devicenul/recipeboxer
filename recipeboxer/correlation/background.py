@@ -246,6 +246,15 @@ DEFAULT_PRIORS: Dict[str, FeaturePrior] = {
         prior_params={"decay": 4.0},
         var_threshold=0.01,
     ),
+    "marker_evidence": FeaturePrior(
+        name="marker_evidence",
+        domain_min=0.0,
+        domain_max=1.0,
+        num_bins=20,
+        prior_type="exponential",
+        prior_params={"decay": 4.0},
+        var_threshold=0.01,
+    ),
 }
 
 
@@ -319,11 +328,13 @@ class DeckBackground:
         priors: Optional[Dict[str, FeaturePrior]] = None,
         card_substrates: Optional[List[Dict[str, Any]]] = None,
         deck_size: int = 0,
+        deck_idf: Optional[Dict[str, float]] = None,
     ) -> None:
         self.distributions = distributions or {}
         self.priors = priors or dict(DEFAULT_PRIORS)
         self.card_substrates = card_substrates or []
         self.deck_size = deck_size
+        self.deck_idf: Optional[Dict[str, float]] = dict(deck_idf) if deck_idf else None
 
     @classmethod
     def fit(
@@ -355,12 +366,25 @@ class DeckBackground:
         fps = sorted(fps, key=lambda fp: getattr(fp, "card_id", ""))
         n = len(fps)
         if n < 2:
-            return cls(distributions={}, priors=active_priors, card_substrates=[], deck_size=n)
+            return cls(distributions={}, priors=active_priors, card_substrates=[], deck_size=n, deck_idf=None)
+
+        # Compute collection-relative inverse document frequency for content_xref weighting
+        from recipeboxer.correlation.content import content_tokens
+
+        doc_freq: Dict[str, int] = {}
+        for fp in fps:
+            for tok in content_tokens(fp):
+                doc_freq[tok] = doc_freq.get(tok, 0) + 1
+        deck_idf: Dict[str, float] = {
+            tok: max(0.05, math.log((n + 1.0) / (cnt + 1.0)))
+            for tok, cnt in doc_freq.items()
+        }
 
         # Resolve raw_pair_fn lazily if not provided
+        using_default_pair_fn = raw_pair_fn is None
         if raw_pair_fn is None:
             from recipeboxer.correlation.evidence import compute_raw_features
-            raw_pair_fn = compute_raw_features
+            raw_pair_fn = lambda a, b: compute_raw_features(a, b, deck_idf=deck_idf)
 
         # Record substrate profiles for each card for collection-relative rarity
         substrates: List[Dict[str, Any]] = []
@@ -422,7 +446,13 @@ class DeckBackground:
             samples = raw_values.get(name, [])
             dists[name] = BinnedDistribution.from_samples(samples, prior)
 
-        return cls(distributions=dists, priors=active_priors, card_substrates=substrates, deck_size=n)
+        return cls(
+            distributions=dists,
+            priors=active_priors,
+            card_substrates=substrates,
+            deck_size=n,
+            deck_idf=deck_idf if (using_default_pair_fn or deck_idf) else None,
+        )
 
     def _compute_substrate_rarity(
         self,

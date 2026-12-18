@@ -390,3 +390,54 @@ def test_t3_public_docs_do_not_reveal_grouping() -> None:
     assert "distractor" not in att.lower()
     for n in names:  # README never maps a filename to anything
         assert n not in readme
+
+
+def test_excluded_card_predictions_do_not_cross_match_or_hurt_ece() -> None:
+    """Predictions on memorization-excluded cards are skipped from extraction/ECE rather than cross-matched."""
+    deck = {
+        "deck_id": "d01",
+        "deck_type": "real_modern",
+        "images": [{"image_id": i, "modality": "HANDWRITTEN"} for i in ("scored1.jpg", "excl1.jpg", "omitted1.jpg")],
+        "recipes": [
+            _texted("r001", ["scored1.jpg"], "Peach Tart", ["2 cups flour", "1 cup sugar"], ["Bake 30 min."]),
+            {
+                **_texted("r002", ["excl1.jpg"], "Classic Cake", ["2 cups flour", "1 cup sugar", "1/2 cup butter"], ["Bake."]),
+                "score_policy": "score",
+                "excluded_reason": "memorization_probe_match (overlap: 0.75)",
+            },
+            _texted("r003", ["omitted1.jpg"], "Vanilla Cookies", ["2 cups flour", "1 cup sugar", "1/2 cup butter"], ["Bake 10 min."]),
+        ],
+    }
+    out = {
+        "tier": "T3",
+        "status": "ok",
+        "decks": [
+            {
+                "deck_id": "d01",
+                "recipes": [
+                    {
+                        "pred_id": "p1",
+                        "image_ids": ["scored1.jpg"],
+                        "confidence": 0.90,
+                        "recipe": {"title": "Peach Tart", "ingredients": [{"raw": "2 cups flour"}, {"raw": "1 cup sugar"}], "directions": ["Bake 30 min."]},
+                    },
+                    {
+                        "pred_id": "p2",
+                        "image_ids": ["excl1.jpg"],
+                        "confidence": 0.95,
+                        "recipe": {"title": "Classic Cake", "ingredients": [{"raw": "2 cups flour"}, {"raw": "1 cup sugar"}, {"raw": "1/2 cup butter"}], "directions": ["Bake."]},
+                    },
+                ],
+            }
+        ],
+    }
+    res = evaluate_deck(out["decks"][0], deck)
+    ext = res["extraction"]
+    assert ext["n_excluded_gold"] == 1
+    assert ext["n_excluded_pred"] == 1
+    assert ext["n_matched"] == 1
+    assert ext["n_unmatched_pred"] == 0
+    assert ext["n_omitted_gold"] == 1
+    # Only p1 (which passed) enters calibration; p2 (excluded card) is not miscounted as incorrect
+    assert res["calibration"]["n_with_confidence"] == 1
+    assert res["calibration"]["accuracy_all"] == 1.0

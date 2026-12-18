@@ -649,3 +649,59 @@ async def test_grounding_nested_ocr_lines_handled_cleanly(base_settings: Setting
     assert client.call_count == 0
     assert len(out_recipe.all_ingredients()) == 3
 
+
+@pytest.mark.asyncio
+async def test_grounding_direction_only_ingredient_with_note(base_settings: Settings) -> None:
+    """Direction-only ingredient with verbatim original_text and note grounds at CER 0.0 without warnings."""
+    recipe = Recipe(
+        recipe_id="rec_biscuits_01",
+        title="Aunt Martha's Drop Biscuits",
+        sections=[
+            RecipeSection(
+                ingredients=[
+                    IngredientLine(
+                        original_text="2 cups flour",
+                        quantity="2",
+                        unit="cups",
+                        item="flour",
+                        source_face=0,
+                    ),
+                    IngredientLine(
+                        original_text="milk",
+                        quantity=None,
+                        unit=None,
+                        item="milk",
+                        note="from directions; no amount specified",
+                        source_face=0,
+                    ),
+                ],
+                steps=[
+                    Step(
+                        original_text="Mix flour with enough milk to form a soft dough.",
+                        text="Mix flour with enough milk to form a soft dough.",
+                        source_face=0,
+                    )
+                ],
+            )
+        ],
+    )
+    transcript = Transcript(
+        faces=[
+            FaceTranscript(
+                face_index=0,
+                text="Aunt Martha's Drop Biscuits\n2 cups flour\nMix flour with enough milk to form a soft dough.",
+            )
+        ],
+        model="gemini-4-hydrogen",
+        prompt_id="transcribe_v1",
+        prompt_version="a1b2c3d4",
+    )
+    client = ScriptedLLMClient([])
+
+    out_recipe, warnings = await ground(recipe, transcript, client, base_settings)
+
+    assert client.call_count == 0
+    assert warnings == []
+    assert len(out_recipe.all_ingredients()) == 2
+    assert out_recipe.all_ingredients()[1].note == "from directions; no amount specified"
+

@@ -19,6 +19,7 @@ CRITICAL INSTRUCTIONS:
    - Cite text that proves continuity (e.g. sentence continuation across card boundaries, step numbering "4. ...", explicit continuation markers like "cont'd", "(over)", or ingredient cross-references in directions).
    - If rejecting candidates, cite visible text showing thematic or structural incompatibility (e.g. a different recipe title, unrelated culinary domain).
    - NEVER invent, paraphrase, or hallucinate text. Every quote MUST be an exact verbatim substring visible on the cards.
+   - Output raw verbatim text directly WITHOUT prefixing quotes with "Anchor:" or "Candidate 1:" and WITHOUT joining distant lines with "..." ellipses.
 4. CONFIDENCE:
    - Provide a confidence score between 0.0 and 1.0 reflecting your certainty in the continuation determination and ordering.
 5. REASONING:

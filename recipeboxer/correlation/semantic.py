@@ -89,13 +89,17 @@ def compute_set_verify_cache_key(
     candidate_hashes: Sequence[str],
     model: str,
     prompt_version: str,
+    chain_context: Optional[str] = None,
 ) -> str:
     """Computes a deterministic cache key for set verification.
 
-    Keyed by (anchor hash, sorted candidate hashes, model, prompt version).
+    Keyed by (anchor hash, sorted candidate hashes, model, prompt version, optional chain context).
     """
     sorted_hashes = ",".join(sorted(candidate_hashes))
     raw = f"{anchor_hash}:{sorted_hashes}:{model}:{prompt_version}"
+    if chain_context and chain_context.strip():
+        ctx_hash = hashlib.sha256(chain_context.strip().encode("utf-8")).hexdigest()[:16]
+        raw = f"{raw}:{ctx_hash}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
@@ -288,9 +292,20 @@ def _is_phrase_match(clean_q: str, clean_corpus: str) -> bool:
     return False
 
 
+def _clean_quote_text(raw_quote: str) -> str:
+    """Strips optional neutral card-label prefixes and outer quotation marks from a quote."""
+    q = raw_quote.strip()
+    q = re.sub(r"^(?:anchor|candidate\s*\d+)\s*:\s*", "", q, flags=re.IGNORECASE).strip()
+    if len(q) >= 2 and ((q[0] == '"' and q[-1] == '"') or (q[0] == "'" and q[-1] == "'")):
+        q = q[1:-1].strip()
+    return q
+
+
 def _validate_evidence_quotes(
     quotes: Sequence[str],
     all_fps: Sequence[VisualFingerprint],
+    *,
+    extra_corpus: Optional[str] = None,
 ) -> Tuple[List[str], List[str], List[str]]:
     """Validates cited quotes against provided fingerprint text/OCR.
 
@@ -298,6 +313,8 @@ def _validate_evidence_quotes(
         (verified_quotes, unverified_quotes, unchecked_quotes)
     """
     corpus, has_full_text = _extract_all_fingerprint_text(all_fps)
+    if extra_corpus and extra_corpus.strip():
+        corpus = f"{corpus} {extra_corpus}"
     normalized_corpus = re.sub(r"\s+", " ", corpus.lower().strip())
     clean_corpus = re.sub(r"[^\w\s]", "", normalized_corpus)
 
@@ -309,7 +326,8 @@ def _validate_evidence_quotes(
         quote = raw_quote.strip()
         if not quote:
             continue
-        norm_q = re.sub(r"\s+", " ", quote.lower().strip())
+        cleaned_q = _clean_quote_text(quote)
+        norm_q = re.sub(r"\s+", " ", cleaned_q.lower().strip())
         clean_q = re.sub(r"[^\w\s]", "", norm_q)
 
         if not clean_q:
@@ -318,6 +336,23 @@ def _validate_evidence_quotes(
         if norm_q in normalized_corpus or _is_phrase_match(clean_q, clean_corpus):
             verified.append(quote)
             continue
+
+        # Support ellipsis-joined verbatim fragments when every non-trivial segment matches.
+        if "..." in cleaned_q or "…" in cleaned_q:
+            segments = re.split(r"(?:\.\.\.|…)+", cleaned_q)
+            non_trivial: List[Tuple[str, str]] = []
+            for seg in segments:
+                seg_cleaned = _clean_quote_text(seg)
+                seg_norm = re.sub(r"\s+", " ", seg_cleaned.lower().strip())
+                seg_clean = re.sub(r"[^\w\s]", "", seg_norm)
+                if len(seg_clean) >= 4:
+                    non_trivial.append((seg_norm, seg_clean))
+            if non_trivial and all(
+                sn in normalized_corpus or _is_phrase_match(sc, clean_corpus)
+                for sn, sc in non_trivial
+            ):
+                verified.append(quote)
+                continue
 
         # Quote not matched in available text.
         # If full text (OCR / body) was available for all cards, mark UNVERIFIED (hallucination).
@@ -429,6 +464,7 @@ class SetVerifier:
         include_images: bool,
         include_full_transcript: bool,
         mode_label: str,
+        chain_context: Optional[str] = None,
     ) -> LLMRequest:
         """Constructs an LLMRequest for a single SetVerifier call."""
         parts: List[Union[TextPart, ImagePart]] = []
@@ -450,7 +486,12 @@ class SetVerifier:
                 "based on their complete verbatim transcripts and physical/visual descriptors.\n\n"
             )
 
-        anchor_intro = intro_prefix + _format_fingerprint_text(
+        ctx_block = (
+            f"Prior recipe context (earlier face(s) already linked before Anchor):\n{chain_context.strip()}\n\n"
+            if chain_context and chain_context.strip()
+            else ""
+        )
+        anchor_intro = intro_prefix + ctx_block + _format_fingerprint_text(
             "Anchor", anchor, include_full_transcript=include_full_transcript
         )
         parts.append(TextPart(text=anchor_intro))
@@ -516,6 +557,8 @@ class SetVerifier:
         candidates: List[VisualFingerprint],
         label_to_card_id: Dict[str, str],
         prec: PromptRecord,
+        *,
+        extra_corpus: Optional[str] = None,
     ) -> SetVerification:
         """Parses an LLMResponse into a validated SetVerification domain object."""
         parsed: Optional[SetVerificationResponse] = None
@@ -590,7 +633,9 @@ class SetVerifier:
         # Quote validation against provided fingerprint text / OCR
         all_fps = [anchor] + candidates
         quotes_in = list(parsed.evidence_quotes)
-        verified_quotes, unverified_quotes, unchecked_quotes = _validate_evidence_quotes(quotes_in, all_fps)
+        verified_quotes, unverified_quotes, unchecked_quotes = _validate_evidence_quotes(
+            quotes_in, all_fps, extra_corpus=extra_corpus
+        )
 
         flags: List[str] = []
         eff_confidence = parsed.confidence
@@ -635,6 +680,7 @@ class SetVerifier:
         include_images: bool,
         include_full_transcript: bool,
         mode_label: str,
+        chain_context: Optional[str] = None,
     ) -> SetVerification:
         """Executes a single SetVerifier LLM call (either text-only or multimodal) and validates quotes."""
         req = self._build_verify_request(
@@ -647,6 +693,7 @@ class SetVerifier:
             include_images=include_images,
             include_full_transcript=include_full_transcript,
             mode_label=mode_label,
+            chain_context=chain_context,
         )
         resp: Any = None
         try:
@@ -654,7 +701,9 @@ class SetVerifier:
         except Exception as exc:
             self._raise_mapped_verify_error(exc, [anchor.card_id] + [c.card_id for c in candidates])
 
-        return self._parse_verify_response(resp, anchor, candidates, label_to_card_id, prec)
+        return self._parse_verify_response(
+            resp, anchor, candidates, label_to_card_id, prec, extra_corpus=chain_context
+        )
 
     async def verify(
         self,
@@ -663,6 +712,7 @@ class SetVerifier:
         images: Optional[ImageProvider] = None,
         *,
         use_text_first: Optional[bool] = None,
+        chain_context: Optional[str] = None,
     ) -> SetVerification:
         """Verifies candidate continuation cards against an anchor card.
 
@@ -686,7 +736,8 @@ class SetVerifier:
         # WP-UP4: back / continuation anchors use set_verify_v2, which explicitly allows a back ->
         # next-card-front continuation (v1 asks for the recipe that *begins* on the Anchor and tended to
         # reject those). Start anchors keep v1 (and its cache).
-        is_ext_anchor = _is_continuation_anchor(anchor)
+        has_chain_ctx = bool(chain_context and chain_context.strip())
+        is_ext_anchor = _is_continuation_anchor(anchor) or has_chain_ctx
         prec = self.ext_prompt_record if is_ext_anchor else self.prompt_record
 
         # Base case: 0 candidates
@@ -709,9 +760,10 @@ class SetVerifier:
             [c.sha256_hash or "" for c in candidates],
             self.model_name,
             prec.version,
+            chain_context=chain_context,
         )
         cached = self._cache_get(cache_key)
-        if cached is None and hasattr(self._cache, "get_by_anchor"):
+        if cached is None and not has_chain_ctx and hasattr(self._cache, "get_by_anchor"):
             cached = self._cache.get_by_anchor(anchor.card_id)
         if cached is not None:
             return cached
@@ -724,6 +776,10 @@ class SetVerifier:
             )
 
         shuffled_candidates, label_to_card_id = self._prepare_shuffled_candidates(anchor, candidates)
+        has_any_transcript = any(
+            bool((getattr(fp, "full_transcript", None) or "").strip())
+            for fp in [anchor] + list(candidates)
+        )
 
         eff_text_first = self.use_text_first if use_text_first is None else use_text_first
         if eff_text_first and _can_use_text_first([anchor] + candidates):
@@ -738,6 +794,7 @@ class SetVerifier:
                 include_images=False,
                 include_full_transcript=True,
                 mode_label="text_only",
+                chain_context=chain_context,
             )
             if _is_ambiguous_confidence(text_result.confidence):
                 mm_result = await self._execute_verify_call(
@@ -751,6 +808,7 @@ class SetVerifier:
                     include_images=True,
                     include_full_transcript=True,
                     mode_label="multimodal_escalated",
+                    chain_context=chain_context,
                 )
                 self._cache_set(cache_key, mm_result)
                 return mm_result
@@ -767,8 +825,9 @@ class SetVerifier:
             prec=prec,
             is_ext_anchor=is_ext_anchor,
             include_images=True,
-            include_full_transcript=False,
+            include_full_transcript=has_any_transcript,
             mode_label="multimodal",
+            chain_context=chain_context,
         )
         self._cache_set(cache_key, result)
         return result
@@ -779,6 +838,7 @@ class SetVerifier:
             Union[
                 Tuple[VisualFingerprint, List[VisualFingerprint]],
                 Tuple[str, VisualFingerprint, List[VisualFingerprint]],
+                Tuple[str, VisualFingerprint, List[VisualFingerprint], Optional[str]],
             ]
         ],
         images: Optional[ImageProvider] = None,
@@ -787,7 +847,8 @@ class SetVerifier:
     ) -> List[SetVerification]:
         """Verifies multiple anchor/candidate sets, submitting via generate_batch when enabled.
 
-        Each entry in ``jobs`` may be ``(anchor, candidates)`` or ``(anchor_id, anchor, candidates)``.
+        Each entry in ``jobs`` may be ``(anchor, candidates)``, ``(anchor_id, anchor, candidates)``,
+        or ``(anchor_id, anchor, candidates, chain_context)``.
         When ``getattr(self.llm_client, "use_batch_api", False)`` is True, all uncached pass-1
         verification requests are submitted together via ``await self.llm_client.generate_batch(reqs)``
         (with a second batch call only for text-first results landing in the ambiguous confidence band).
@@ -796,21 +857,26 @@ class SetVerifier:
         if not jobs:
             return []
 
-        normalized_jobs: List[Tuple[VisualFingerprint, List[VisualFingerprint]]] = []
+        normalized_jobs: List[Tuple[VisualFingerprint, List[VisualFingerprint], Optional[str]]] = []
         for job in jobs:
             if len(job) == 2:
                 anchor, candidates = job
+                chain_ctx = None
             elif len(job) == 3:
                 _anchor_id, anchor, candidates = job
+                chain_ctx = None
+            elif len(job) == 4:
+                _anchor_id, anchor, candidates, chain_ctx = job
             else:
                 raise ValueError(f"Invalid SetVerifier job tuple of length {len(job)}")
-            normalized_jobs.append((anchor, list(candidates)))
+            normalized_jobs.append((anchor, list(candidates), chain_ctx))
 
         results: List[Optional[SetVerification]] = [None] * len(normalized_jobs)
-        uncached: List[Tuple[int, VisualFingerprint, List[VisualFingerprint], bool, PromptRecord, str]] = []
+        uncached: List[Tuple[int, VisualFingerprint, List[VisualFingerprint], bool, PromptRecord, str, Optional[str]]] = []
 
-        for idx, (anchor, candidates) in enumerate(normalized_jobs):
-            is_ext_anchor = _is_continuation_anchor(anchor)
+        for idx, (anchor, candidates, chain_ctx) in enumerate(normalized_jobs):
+            has_chain_ctx = bool(chain_ctx and chain_ctx.strip())
+            is_ext_anchor = _is_continuation_anchor(anchor) or has_chain_ctx
             prec = self.ext_prompt_record if is_ext_anchor else self.prompt_record
             if not candidates:
                 results[idx] = SetVerification(
@@ -831,22 +897,23 @@ class SetVerifier:
                 [c.sha256_hash or "" for c in candidates],
                 self.model_name,
                 prec.version,
+                chain_context=chain_ctx,
             )
             cached = self._cache_get(cache_key)
-            if cached is None and hasattr(self._cache, "get_by_anchor"):
+            if cached is None and not has_chain_ctx and hasattr(self._cache, "get_by_anchor"):
                 cached = self._cache.get_by_anchor(anchor.card_id)
             if cached is not None:
                 results[idx] = cached
                 continue
 
-            uncached.append((idx, anchor, candidates, is_ext_anchor, prec, cache_key))
+            uncached.append((idx, anchor, candidates, is_ext_anchor, prec, cache_key, chain_ctx))
 
         if not uncached:
             return [r for r in results if r is not None]
 
         if self.llm_client is None:
             all_card_ids: List[str] = []
-            for _idx, anchor, candidates, _ext, _prec, _ck in uncached:
+            for _idx, anchor, candidates, _ext, _prec, _ck, _ctx in uncached:
                 all_card_ids.append(anchor.card_id)
                 all_card_ids.extend(c.card_id for c in candidates)
             raise SemanticVerificationUnavailable(
@@ -859,10 +926,14 @@ class SetVerifier:
             max_conc = max(1, int(getattr(self.settings, "llm_max_concurrency", 8) or 8))
             sem = asyncio.Semaphore(max_conc)
 
-            async def _run_rt(item: Tuple[int, VisualFingerprint, List[VisualFingerprint], bool, PromptRecord, str]) -> Tuple[int, SetVerification]:
-                idx, anchor, candidates, _ext, _prec, _ck = item
+            async def _run_rt(
+                item: Tuple[int, VisualFingerprint, List[VisualFingerprint], bool, PromptRecord, str, Optional[str]]
+            ) -> Tuple[int, SetVerification]:
+                idx, anchor, candidates, _ext, _prec, _ck, chain_ctx = item
                 async with sem:
-                    return idx, await self.verify(anchor, candidates, images=images, use_text_first=use_text_first)
+                    return idx, await self.verify(
+                        anchor, candidates, images=images, use_text_first=use_text_first, chain_context=chain_ctx
+                    )
 
             rt_results = await asyncio.gather(*(_run_rt(it) for it in uncached))
             for idx, ver in rt_results:
@@ -871,13 +942,19 @@ class SetVerifier:
 
         # Batch API path: submit all pass-1 requests together via generate_batch()
         eff_text_first = self.use_text_first if use_text_first is None else use_text_first
-        pass1_meta: List[Tuple[int, VisualFingerprint, List[VisualFingerprint], List[VisualFingerprint], Dict[str, str], bool, PromptRecord, str, bool]] = []
+        pass1_meta: List[
+            Tuple[int, VisualFingerprint, List[VisualFingerprint], List[VisualFingerprint], Dict[str, str], bool, PromptRecord, str, bool, Optional[str]]
+        ] = []
         pass1_reqs: List[LLMRequest] = []
         pass1_card_ids: List[str] = []
 
-        for idx, anchor, candidates, is_ext_anchor, prec, cache_key in uncached:
+        for idx, anchor, candidates, is_ext_anchor, prec, cache_key, chain_ctx in uncached:
             shuffled_candidates, label_to_card_id = self._prepare_shuffled_candidates(anchor, candidates)
             is_tf = bool(eff_text_first and _can_use_text_first([anchor] + candidates))
+            has_any_transcript = any(
+                bool((getattr(fp, "full_transcript", None) or "").strip())
+                for fp in [anchor] + list(candidates)
+            )
             req = self._build_verify_request(
                 anchor=anchor,
                 candidates=candidates,
@@ -886,13 +963,14 @@ class SetVerifier:
                 prec=prec,
                 is_ext_anchor=is_ext_anchor,
                 include_images=not is_tf,
-                include_full_transcript=is_tf,
+                include_full_transcript=True if is_tf else has_any_transcript,
                 mode_label="text_only" if is_tf else "multimodal",
+                chain_context=chain_ctx,
             )
             pass1_reqs.append(req)
             pass1_meta.append((
                 idx, anchor, candidates, shuffled_candidates, label_to_card_id,
-                is_ext_anchor, prec, cache_key, is_tf,
+                is_ext_anchor, prec, cache_key, is_tf, chain_ctx,
             ))
             pass1_card_ids.append(anchor.card_id)
             pass1_card_ids.extend(c.card_id for c in candidates)
@@ -910,13 +988,13 @@ class SetVerifier:
                 card_ids=pass1_card_ids,
             )
 
-        escalate_meta: List[Tuple[int, VisualFingerprint, List[VisualFingerprint], Dict[str, str], PromptRecord, str]] = []
+        escalate_meta: List[Tuple[int, VisualFingerprint, List[VisualFingerprint], Dict[str, str], PromptRecord, str, Optional[str]]] = []
         escalate_reqs: List[LLMRequest] = []
         escalate_card_ids: List[str] = []
 
         for meta, resp in zip(pass1_meta, pass1_resps):
-            idx, anchor, candidates, shuffled_candidates, label_to_card_id, is_ext_anchor, prec, cache_key, is_tf = meta
-            ver = self._parse_verify_response(resp, anchor, candidates, label_to_card_id, prec)
+            idx, anchor, candidates, shuffled_candidates, label_to_card_id, is_ext_anchor, prec, cache_key, is_tf, chain_ctx = meta
+            ver = self._parse_verify_response(resp, anchor, candidates, label_to_card_id, prec, extra_corpus=chain_ctx)
             if is_tf and _is_ambiguous_confidence(ver.confidence):
                 esc_req = self._build_verify_request(
                     anchor=anchor,
@@ -928,9 +1006,10 @@ class SetVerifier:
                     include_images=True,
                     include_full_transcript=True,
                     mode_label="multimodal_escalated",
+                    chain_context=chain_ctx,
                 )
                 escalate_reqs.append(esc_req)
-                escalate_meta.append((idx, anchor, candidates, label_to_card_id, prec, cache_key))
+                escalate_meta.append((idx, anchor, candidates, label_to_card_id, prec, cache_key, chain_ctx))
                 escalate_card_ids.append(anchor.card_id)
                 escalate_card_ids.extend(c.card_id for c in candidates)
             else:
@@ -951,8 +1030,8 @@ class SetVerifier:
                     card_ids=escalate_card_ids,
                 )
 
-            for (idx, anchor, candidates, label_to_card_id, prec, cache_key), resp in zip(escalate_meta, esc_resps):
-                mm_ver = self._parse_verify_response(resp, anchor, candidates, label_to_card_id, prec)
+            for (idx, anchor, candidates, label_to_card_id, prec, cache_key, chain_ctx), resp in zip(escalate_meta, esc_resps):
+                mm_ver = self._parse_verify_response(resp, anchor, candidates, label_to_card_id, prec, extra_corpus=chain_ctx)
                 self._cache_set(cache_key, mm_ver)
                 results[idx] = mm_ver
 

@@ -85,6 +85,12 @@ def _format_transcript_text(transcript: Transcript) -> str:
     return "\n\n".join(blocks)
 
 
+_FROM_DIRECTIONS_SUFFIX_RE = re.compile(
+    r"\s*\(\s*from\s+directions(?:\s*;\s*no\s+amount\s+specified)?\s*\)\s*$",
+    re.IGNORECASE,
+)
+
+
 def _postprocess_recipe(
     recipe: Recipe,
     transcript: Transcript,
@@ -115,6 +121,26 @@ def _postprocess_recipe(
 
     for section in recipe.sections:
         for ing in section.ingredients:
+            # Strip stray '(from directions...)' annotation leaked into original_text / item
+            if ing.original_text:
+                m_dir = _FROM_DIRECTIONS_SUFFIX_RE.search(ing.original_text)
+                if m_dir:
+                    matched_str = m_dir.group(0)
+                    cleaned_orig = _FROM_DIRECTIONS_SUFFIX_RE.sub("", ing.original_text).strip()
+                    if cleaned_orig:
+                        ing.original_text = cleaned_orig
+                    if (
+                        "no amount specified" in matched_str.lower()
+                        and ing.quantity is None
+                        and not re.match(r"^\d", cleaned_orig)
+                        and not ing.note
+                    ):
+                        ing.note = "from directions; no amount specified"
+            if ing.item and _FROM_DIRECTIONS_SUFFIX_RE.search(ing.item):
+                cleaned_item = _FROM_DIRECTIONS_SUFFIX_RE.sub("", ing.item).strip()
+                if cleaned_item:
+                    ing.item = cleaned_item
+
             # Nullify fabricated string placeholders for quantity
             if ing.quantity is not None:
                 q_clean = str(ing.quantity).strip().lower()

@@ -48,12 +48,27 @@ CANONICAL_UNITS: Dict[str, str] = {
     "cups": "cup",
     "t": "tsp",
     "t.": "tsp",
+    "ts": "tsp",
+    "ts.": "tsp",
     "tsp": "tsp",
     "tsp.": "tsp",
     "tsps": "tsp",
     "tsps.": "tsp",
+    "teas": "tsp",
+    "teas.": "tsp",
+    "teasp": "tsp",
+    "teasp.": "tsp",
+    "teasps": "tsp",
+    "teasps.": "tsp",
+    "tea.": "tsp",
+    "tea s": "tsp",
+    "tea s.": "tsp",
+    "tea sp": "tsp",
+    "tea sp.": "tsp",
     "teaspoon": "tsp",
     "teaspoons": "tsp",
+    "tb": "tbsp",
+    "tb.": "tbsp",
     "tbs": "tbsp",
     "tbs.": "tbsp",
     "tbsp": "tbsp",
@@ -62,14 +77,27 @@ CANONICAL_UNITS: Dict[str, str] = {
     "tbsps.": "tbsp",
     "tbl": "tbsp",
     "tbl.": "tbsp",
+    "tbls": "tbsp",
+    "tbls.": "tbsp",
     "tblsp": "tbsp",
     "tblsp.": "tbsp",
+    "tblsps": "tbsp",
+    "tblsps.": "tbsp",
+    "tablesp": "tbsp",
+    "tablesp.": "tbsp",
+    "tablesps": "tbsp",
+    "tablesps.": "tbsp",
+    "table s": "tbsp",
+    "table s.": "tbsp",
+    "table sp": "tbsp",
+    "table sp.": "tbsp",
     "tablespoon": "tbsp",
     "tablespoons": "tbsp",
     "oz": "oz",
     "oz.": "oz",
     "ounce": "oz",
     "ounces": "oz",
+    "#": "lb",
     "lb": "lb",
     "lb.": "lb",
     "lbs": "lb",
@@ -120,9 +148,64 @@ CANONICAL_UNITS: Dict[str, str] = {
     "gills": "gill",
     "teacup": "teacup",
     "teacups": "teacup",
+    "coffee cup": "cup",
+    "coffee cups": "cup",
+    "cube": "cube",
+    "cubes": "cube",
+    "tbp": "tbsp",
+    "tbp.": "tbsp",
+    "t.b.p": "tbsp",
+    "t.b.p.": "tbsp",
+    "t. b. p": "tbsp",
+    "t. b. p.": "tbsp",
+    "t.b.s": "tbsp",
+    "t.b.s.": "tbsp",
+    "t. b. s": "tbsp",
+    "t. b. s.": "tbsp",
     "peck": "peck",
     "pecks": "peck",
 }
+
+UNIT_PREFIX_MODIFIERS = frozenset({
+    "level", "leveled", "levelled", "heaping", "heaped", "rounded",
+    "scant", "generous", "packed", "large", "small", "medium", "full", "slight",
+})
+
+# Size adjectives, prep verbs, and countable whole-item nouns that must NEVER be treated as units.
+# Note: 'cube'/'cubes' remain valid culinary units (e.g. bouillon cubes); 'cubed' is a prep word.
+NON_UNIT_WORDS = frozenset({
+    "large", "small", "medium", "med", "xl", "extra large", "whole", "fresh",
+    "beaten", "well beaten", "chop", "chopped", "cubed", "diced", "minced",
+    "mashed", "sifted", "melted", "grated", "shredded", "sliced", "softened",
+    "warm", "cold", "hot", "boiling",
+    "level", "leveled", "levelled", "heaping", "heaped", "rounded", "scant", "packed", "generous",
+    "egg", "eggs", "yolk", "yolks", "white", "whites",
+    "onion", "onions", "potato", "potatoes", "carrot", "carrots",
+    "apple", "apples", "orange", "oranges", "lemon", "lemons",
+    "banana", "bananas", "tomato", "tomatoes",
+})
+
+DITTO_UNIT_TOKENS = {'"', "''", "″", "“", "”", "ditto", "do", "do."}
+
+# Matches "<qty> <ditto>" (requiring whitespace before ditto token so inch sizes like '9" pan' are preserved).
+_DITTO_LEADING_RE = re.compile(
+    r'^(\d+\s+\d+/\d+|\d+/\d+|\d+(?:\.\d+)?)\s+("|″|“|”|\'\'|do\.?|ditto)(?=\s|$|,|;)',
+    re.IGNORECASE,
+)
+
+# Matches "<qty><optional space><optional modifier + unit>" at start of ingredient text.
+_LEADING_QTY_UNIT_RE = re.compile(
+    r"^(\d+\s+\d+/\d+|\d+/\d+|\d+(?:\.\d+)?)\b"
+    r"(?:\s*(#(?!\d))|\s+(?:(?:level|leveled|levelled|heaping|heaped|rounded|scant|generous|packed|large|small|medium|full|slight)\s+)?(tea\s+sp?\.?|table\s+sp?\.?|coffee\s+cups?|t\.?\s*b\.?\s*(?:s\.?p?|p)\.?|[a-zA-Z.]+))?"
+    r"(?=\s|$|,|;)",
+    re.IGNORECASE,
+)
+
+# Matches leading unmeasured culinary units like 'pinch salt', 'a pinch of nutmeg', 'dash of cayenne'.
+_LEADING_UNMEASURED_UNIT_RE = re.compile(
+    r"^(?:(?:a|one)\s+)?(pinch|dash)(?:\s+of)?(?=\s+[a-zA-Z]|$)",
+    re.IGNORECASE,
+)
 
 # Words indicating ambiguous or non-numeric quantities
 AMBIGUOUS_QUANTITY_WORDS = {
@@ -210,12 +293,23 @@ def parse_unambiguous_quantity(raw_val: Union[str, float, int, None]) -> Optiona
     return None
 
 
-def parse_unambiguous_unit(raw_unit: Optional[str]) -> Optional[str]:
-    """Standardizes a measurement unit string into its canonical representation."""
+def is_ditto_unit(raw_unit: Optional[str]) -> bool:
+    """Returns True if raw_unit represents a ditto mark referencing a previous unit."""
+    if not raw_unit:
+        return False
+    return str(raw_unit).strip().lower() in DITTO_UNIT_TOKENS
+
+
+def _lookup_known_unit(raw_unit: Optional[str]) -> Optional[str]:
+    """Standardizes raw_unit only when it matches a recognized culinary unit (else None)."""
     if not raw_unit or not str(raw_unit).strip():
         return None
 
     raw_str = str(raw_unit).strip()
+    if is_ditto_unit(raw_str):
+        return None
+    if raw_str == "#":
+        return "lb"
     # Check case-sensitive culinary shorthand: T/Tbsp (tablespoon) vs t/tsp (teaspoon)
     if raw_str in ("T", "T.", "Tbsp", "Tbsp.", "Tbs", "Tbs.", "Tbl", "Tbl.", "Tblsp", "Tblsp."):
         return "tbsp"
@@ -224,10 +318,58 @@ def parse_unambiguous_unit(raw_unit: Optional[str]) -> Optional[str]:
     if raw_str in ("C", "C."):
         return "cup"
 
-    clean = raw_str.lower()
-    # Strip trailing punctuation if present
+    clean = re.sub(r"\s+", " ", raw_str.lower())
     clean_stripped = clean.rstrip(".,;")
-    return CANONICAL_UNITS.get(clean) or CANONICAL_UNITS.get(clean_stripped) or clean_stripped
+    direct = CANONICAL_UNITS.get(clean) or CANONICAL_UNITS.get(clean_stripped)
+    if direct is not None:
+        return direct
+    if clean_stripped in NON_UNIT_WORDS:
+        return None
+
+    # Strip leading modifier words (e.g., 'level tsp' -> 'tsp', 'large coffee cup' -> 'cup')
+    words = re.sub(r"\s+", " ", raw_str).split()
+    if len(words) >= 2 and words[0].lower().rstrip(".,;") in UNIT_PREFIX_MODIFIERS:
+        return _lookup_known_unit(" ".join(words[1:]))
+    return None
+
+
+def parse_unambiguous_unit(raw_unit: Optional[str]) -> Optional[str]:
+    """Standardizes a measurement unit string into its canonical representation."""
+    if not raw_unit or not str(raw_unit).strip():
+        return None
+
+    raw_str = str(raw_unit).strip()
+    if is_ditto_unit(raw_str):
+        return None
+
+    known = _lookup_known_unit(raw_str)
+    if known is not None:
+        return known
+
+    clean = re.sub(r"\s+", " ", raw_str.lower()).rstrip(".,;")
+    if clean in NON_UNIT_WORDS:
+        return None
+    return clean
+
+
+def _is_item_echo_unit(unit_norm: str, item_text: Optional[str]) -> bool:
+    """True when an unrecognized unit token merely echoes the ingredient item name (e.g. unit='egg', item='egg yolks')."""
+    if not unit_norm or not item_text:
+        return False
+    if unit_norm in CANONICAL_UNITS.values():
+        return False
+
+    def _stem(w: str) -> str:
+        w = w.lower().strip(".,;")
+        if w.endswith("es") and len(w) > 3:
+            return w[:-2]
+        if w.endswith("s") and len(w) > 2:
+            return w[:-1]
+        return w
+
+    u_stem = _stem(unit_norm)
+    item_words = [_stem(tok) for tok in re.findall(r"[a-zA-Z]+", item_text)]
+    return bool(u_stem and u_stem in item_words)
 
 
 def _extract_leading_quantity_and_unit(text: str) -> Tuple[Optional[float], Optional[str]]:
@@ -236,22 +378,31 @@ def _extract_leading_quantity_and_unit(text: str) -> Tuple[Optional[float], Opti
         return None, None
 
     # Match leading quantity: mixed fraction, simple fraction, or decimal/int
-    m = re.match(r"^(\d+\s+\d+/\d+|\d+/\d+|\d+(?:\.\d+)?)\b(?:\s+([a-zA-Z.]+))?", text.strip())
+    m = _LEADING_QTY_UNIT_RE.match(text.strip())
     if not m:
         return None, None
 
     qty_str = m.group(1)
-    unit_str = m.group(2)
+    unit_str = m.group(2) or m.group(3)
 
     qty = parse_unambiguous_quantity(qty_str)
-    unit = parse_unambiguous_unit(unit_str) if unit_str else None
+    unit = _lookup_known_unit(unit_str) if unit_str else None
     return qty, unit
 
 
-def normalize_ingredient_line(line: IngredientLine) -> IngredientLine:
-    """Normalizes fractions and archaic units on an IngredientLine, writing ONLY to normalized_* fields.
+def _replace_leading_ditto(text: str, replacement_unit: str) -> str:
+    """Replaces a leading '<qty> <ditto>' token with replacement_unit in normalized text."""
+    stripped = text.strip()
+    m = _DITTO_LEADING_RE.match(stripped)
+    if not m:
+        return text
+    return stripped[: m.start(2)] + replacement_unit + stripped[m.end(2) :]
 
-    Leaves line.original_text strictly bit-for-bit verbatim.
+
+def normalize_ingredient_line(line: IngredientLine, prev_unit: Optional[str] = None) -> IngredientLine:
+    """Normalizes fractions, archaic units, and optional ditto marks on an IngredientLine.
+
+    Writes ONLY to normalized_* fields and leaves line.original_text strictly bit-for-bit verbatim.
     """
     source_text = line.original_text or line.item or ""
     norm_text = normalize_archaic_units(source_text)
@@ -261,10 +412,12 @@ def normalize_ingredient_line(line: IngredientLine) -> IngredientLine:
     if line.quantity:
         norm_qty = parse_unambiguous_quantity(line.quantity)
 
-    # Parse unit
+    # Parse explicit unit (ditto tokens return None here and resolve via prev_unit below)
     norm_unit: Optional[str] = None
     if line.unit:
         norm_unit = parse_unambiguous_unit(line.unit)
+        if norm_unit and _is_item_echo_unit(norm_unit, line.item):
+            norm_unit = None
 
     # If quantity or unit was missing from structured fields, attempt extraction from normalized text
     extracted_qty, extracted_unit = _extract_leading_quantity_and_unit(norm_text)
@@ -272,6 +425,29 @@ def normalize_ingredient_line(line: IngredientLine) -> IngredientLine:
         norm_qty = extracted_qty
     if norm_unit is None and extracted_unit is not None:
         norm_unit = extracted_unit
+
+    # Detect and resolve ditto marks (e.g., '1 " sugar' or unit='"') using prev_unit
+    has_ditto_in_text = bool(_DITTO_LEADING_RE.match(norm_text.strip()))
+    if norm_unit is None and prev_unit and (is_ditto_unit(line.unit) or has_ditto_in_text):
+        norm_unit = prev_unit
+
+    # Preserve leading unmeasured culinary units ('pinch', 'dash') without fabricating a numeric quantity
+    if norm_unit is None:
+        unm = _LEADING_UNMEASURED_UNIT_RE.match(norm_text.strip())
+        if unm:
+            norm_unit = unm.group(1).lower()
+        elif line.note and line.note.strip().lower() in ("pinch", "dash"):
+            norm_unit = line.note.strip().lower()
+
+    # Expand ditto token in normalized_text when norm_unit is known (preserving original_text verbatim)
+    if has_ditto_in_text and norm_unit:
+        norm_text = _replace_leading_ditto(norm_text, norm_unit)
+
+    # Surface optional ingredient note (e.g. 'from directions; no amount specified') in normalized_text
+    if line.note and line.note.strip() and norm_text.strip():
+        note_clean = line.note.strip()
+        if note_clean.lower() not in norm_text.lower():
+            norm_text = f"{norm_text.strip()} ({note_clean})"
 
     updates: Dict[str, Any] = {
         "normalized_text": norm_text,
@@ -389,6 +565,7 @@ def normalize_recipe(recipe: Recipe) -> Recipe:
     # Process sections: ingredients and steps
     for sec in recipe.sections:
         clean_ingredients: List[IngredientLine] = []
+        last_unit: Optional[str] = None  # Reset per section so ditto never crosses section headers
         for ing in sec.ingredients:
             raw_text = ing.original_text or ing.item or ""
             if is_promotional_line(raw_text):
@@ -409,7 +586,9 @@ def normalize_recipe(recipe: Recipe) -> Recipe:
                     )
                 )
             else:
-                clean_ingredients.append(normalize_ingredient_line(ing))
+                norm_ing = normalize_ingredient_line(ing, prev_unit=last_unit)
+                clean_ingredients.append(norm_ing)
+                last_unit = norm_ing.normalized_unit
 
         clean_steps: List[Step] = []
         for step in sec.steps:

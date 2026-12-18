@@ -297,9 +297,24 @@ def evaluate_deck(
     # (identical to the legacy behaviour when nothing is excluded or pending).
     gold_recipes = [gold_all[i] for i in text_idx]
 
-    # 2. Principled Hungarian recipe matching on content similarity
+    # Exclude predictions whose cards belong strictly to curator/memorization-excluded gold recipes
+    # (the SUT cannot know a card is excluded from scoring; penalizing it as hallucinated or forcing
+    # cross-card matches onto unrelated omitted recipes distorts extraction & ECE metrics).
+    scored_faces = {_norm_id(c) for i in scored_idx for c in gold_clusters[i]}
+    excluded_faces = {_norm_id(c) for i in excluded_idx for c in gold_clusters[i]}
+    excluded_faces_only = excluded_faces - scored_faces
+    active_pred_recipes: List[Dict[str, Any]] = []
+    excluded_pred_count = 0
+    for pr in pred_recipes:
+        p_faces = {_norm_id(c) for c in (pr.get("image_ids") or pr.get("faces") or []) if str(c or "").strip()}
+        if p_faces and p_faces.issubset(excluded_faces_only):
+            excluded_pred_count += 1
+        else:
+            active_pred_recipes.append(pr)
+
+    # 2. Principled Hungarian recipe matching on content similarity (with physical face-overlap guard)
     matched_pairs, unmatched_preds, unmatched_golds = match_recipes_by_content(
-        pred_recipes, gold_recipes, min_overlap=min_overlap
+        active_pred_recipes, gold_recipes, min_overlap=min_overlap
     )
 
     deck_type = deck_gt.get("deck_type", "mixed")
@@ -328,7 +343,7 @@ def evaluate_deck(
     # 3. Score matched recipe pairs
     for pred_idx, gold_idx, sim in matched_pairs:
         gold_rec = gold_recipes[gold_idx]
-        pred_rec_obj = pred_recipes[pred_idx]
+        pred_rec_obj = active_pred_recipes[pred_idx]
 
         gold_struct = gold_rec.get("structured")
         gold_verb = gold_rec.get("verbatim")
@@ -400,7 +415,7 @@ def evaluate_deck(
 
     # 3b. Unmatched (hallucinated / fragment) predictions enter the all-prediction calibration as incorrect
     for pred_idx in unmatched_preds:
-        pred_rec_obj = pred_recipes[pred_idx] if 0 <= pred_idx < len(pred_recipes) else None
+        pred_rec_obj = active_pred_recipes[pred_idx] if 0 <= pred_idx < len(active_pred_recipes) else None
         if pred_rec_obj:
             conf = _parse_confidence(pred_rec_obj.get("confidence"))
             if conf is not None:
@@ -456,7 +471,7 @@ def evaluate_deck(
     matched_only_summary = aggregate_extraction(matched_rows)
     end_to_end_summary = aggregate_extraction(matched_rows + omitted_rows)
 
-    n_pred_total = len(pred_recipes)
+    n_pred_total = len(active_pred_recipes)
     n_gold_total = len(gold_recipes)
     n_unmatched_pred = len(unmatched_preds)
     n_omitted_gold = len(unmatched_golds)
@@ -480,6 +495,7 @@ def evaluate_deck(
         "n_unscored_no_structured_gt": n_unscored_no_structured_gt + len(pending_idx),
         "n_pending_structured_gt": len(pending_idx),
         "n_excluded_gold": len(excluded_idx),
+        "n_excluded_pred": excluded_pred_count,
         "n_stage_failures": len(deck_output.get("failures", [])),
         "n_pred_total": n_pred_total,
         "n_gold_text": n_gold_total,

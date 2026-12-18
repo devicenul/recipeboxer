@@ -68,6 +68,10 @@ class IngredientLine(BaseModel):
     unit: Optional[str] = Field(default=None, description="Measurement unit (e.g. 'cup', 'tsp')")
     item: str = Field(default="", description="Ingredient name / item")
     preparation: Optional[str] = Field(default=None, description="Preparation note (e.g. 'chopped', 'sifted')")
+    note: Optional[str] = Field(
+        default=None,
+        description="Optional ingredient note (e.g. 'from directions; no amount specified')",
+    )
     normalized_text: Optional[str] = Field(
         default=None,
         description="Normalized representation with standardized fractions and archaic units",
@@ -105,9 +109,15 @@ class IngredientLine(BaseModel):
         if self.normalized_text and self.normalized_text.strip():
             return self.normalized_text.strip()
         if self.original_text and self.original_text.strip():
-            return self.original_text.strip()
-        parts = [p for p in [self.quantity, self.unit, self.item] if p]
-        return " ".join(parts).strip()
+            base = self.original_text.strip()
+        else:
+            parts = [p for p in [self.quantity, self.unit, self.item] if p]
+            base = " ".join(parts).strip()
+        if self.note and self.note.strip() and base:
+            note_clean = self.note.strip()
+            if note_clean.lower() not in base.lower():
+                return f"{base} ({note_clean})"
+        return base
 
 
 class Step(BaseModel):
@@ -616,10 +626,15 @@ class Recipe(BaseModel):
                 if not raw_text:
                     parts = [p for p in [ing.quantity, ing.unit, ing.item] if p]
                     raw_text = " ".join(parts).strip()
+                qty_val = ing.quantity
+                if qty_val is None and ing.normalized_quantity is not None:
+                    nq = float(ing.normalized_quantity)
+                    qty_val = str(int(nq)) if nq.is_integer() else str(round(nq, 4))
+                unit_val = ing.normalized_unit if ing.normalized_text is not None else ing.unit
                 ingredients_list.append({
                     "raw": raw_text,
-                    "quantity": ing.quantity,
-                    "unit": ing.unit,
+                    "quantity": qty_val,
+                    "unit": unit_val,
                     "item": ing.item,
                     "section": sec_name,
                 })
@@ -694,6 +709,7 @@ class RecipeIngredientLineResponse(BaseModel):
     unit: Optional[str] = Field(default=None, description="Measurement unit or null")
     item: str = Field(default="", description="Ingredient name / item")
     preparation: Optional[str] = Field(default=None, description="Preparation note or null")
+    note: Optional[str] = Field(default=None, description="Optional ingredient note (e.g. 'from directions; no amount specified') or null")
     source_face: int = Field(default=0, ge=0, description="0-indexed card face index")
     legibility: Legibility = Field(default=Legibility.CLEAR, description="Legibility status")
     illegible_spans: List[RecipeIllegibleSpanResponse] = Field(default_factory=list, description="Illegible spans")
@@ -706,6 +722,7 @@ class RecipeIngredientLineResponse(BaseModel):
             unit=self.unit,
             item=self.item,
             preparation=self.preparation,
+            note=self.note,
             source_face=self.source_face,
             legibility=self.legibility,
             illegible_spans=[s.to_domain() for s in self.illegible_spans],

@@ -49,17 +49,50 @@ ARCHAIC_UNIT_PATTERNS: List[Tuple[re.Pattern, str]] = [
 
 # Shorthand abbreviation replacements
 ABBREVIATION_PATTERNS: List[Tuple[re.Pattern, str]] = [
-    (re.compile(r"(\b\d+(?:/\d+)?|\b\d+\s+\d+/\d+)\s*T\.?(?=\s|$|,)"), r"\1 tbsp"),
-    (re.compile(r"(\b\d+(?:/\d+)?|\b\d+\s+\d+/\d+)\s*t\.?(?=\s|$|,)"), r"\1 tsp"),
-    (re.compile(r"(\b\d+(?:/\d+)?|\b\d+\s+\d+/\d+)\s*C\.?(?=\s|$|,)"), r"\1 cup"),
-    (re.compile(r"\b(?:Tbsp|Tbs|Tblsp|Tbl)\.?(?=\s|$|,)", re.IGNORECASE), "tbsp"),
-    (re.compile(r"\btsps?\.?(?=\s|$|,)", re.IGNORECASE), "tsp"),
-    (re.compile(r"\bpkgs?\.?(?=\s|$|,)", re.IGNORECASE), "pkg"),
-    (re.compile(r"\bpts?\.?(?=\s|$|,)", re.IGNORECASE), "pint"),
-    (re.compile(r"\bqts?\.?(?=\s|$|,)", re.IGNORECASE), "quart"),
-    (re.compile(r"\bozs?\.?(?=\s|$|,)", re.IGNORECASE), "oz"),
-    (re.compile(r"\blbs?\.?(?=\s|$|,)", re.IGNORECASE), "lb"),
-    (re.compile(r"\bc\.(?=\s|$|,)", re.IGNORECASE), "cup"),
+    # Pound symbol '#' after a quantity, excluding can sizes like '#2 can' or '#303 can'
+    (re.compile(r"(\b\d+\s+\d+/\d+|\b\d+/\d+|\b\d+(?:\.\d+)?)\s*#(?!\d)(?=\s|$|,|;)"), r"\1 lb"),
+    # Hyphenated or period-separated quantity-unit pairs like '1-lb.', '1. lb.', '2-oz.', '1/2-cup'
+    # (preserves numeric ranges like '1-2 cups' and decimals like '1.5 cups')
+    (
+        re.compile(
+            r"(\b\d+\s+\d+/\d+|\b\d+/\d+|\b\d+(?:\.\d+)?)(?:\s*-\s*|\.\s+)"
+            r"(lbs?|pounds?|ozs?|ounces?|cups?|tsps?|teaspoons?|tbsps?|tablespoons?|pts?|pints?|qts?|quarts?|pkgs?|packages?|cans?|sticks?|g|kg|ml)\.?(?=\s|$|,|;)",
+            re.IGNORECASE,
+        ),
+        r"\1 \2",
+    ),
+    # Spaced/dotted tablespoon variants like 'T. B. P.', 'T.B.P.', 'T. B. S.'
+    (re.compile(r"\bt\.?\s*b\.?\s*(?:s\.?p?|p)\.?(?=\s|$|,|;)", re.IGNORECASE), "tbsp"),
+    # Multi-character tablespoon variants (before single-letter 'T')
+    (re.compile(r"\btable\s*sp(?:oon)?s?\.?(?=\s|$|,|;)", re.IGNORECASE), "tbsp"),
+    (re.compile(r"\btable\s+s\.?(?=\s|$|,|;)", re.IGNORECASE), "tbsp"),
+    (re.compile(r"\b(?:tbsps?|tbs|tblsps?|tbls|tbl)\.?(?=\s|$|,|;)", re.IGNORECASE), "tbsp"),
+    (re.compile(r"(\b\d+\s+\d+/\d+|\b\d+/\d+|\b\d+(?:\.\d+)?)\s*tb\.?(?=\s|$|,|;)", re.IGNORECASE), r"\1 tbsp"),
+    # Multi-character teaspoon variants (preserving 'teacups', 'herbal teas', 'cup of tea.')
+    (re.compile(r"\btea\s*sp(?:oon)?s?\.?(?=\s|$|,|;)", re.IGNORECASE), "tsp"),
+    (re.compile(r"\btea\s+s\.?(?=\s|$|,|;)", re.IGNORECASE), "tsp"),
+    (re.compile(r"\bteas\.(?=\s|$|,|;)", re.IGNORECASE), "tsp"),
+    (re.compile(r"(\b\d+\s+\d+/\d+|\b\d+/\d+|\b\d+(?:\.\d+)?)\s*teas(?=\s+[a-zA-Z])", re.IGNORECASE), r"\1 tsp"),
+    (re.compile(r"(\b\d+\s+\d+/\d+|\b\d+/\d+|\b\d+(?:\.\d+)?)\s*tea\.(?=\s|$|,|;)", re.IGNORECASE), r"\1 tsp"),
+    (
+        re.compile(
+            r"(\b\d+\s+\d+/\d+|\b\d+/\d+|\b\d+(?:\.\d+)?)\s+tea"
+            r"(?=\s+(?!bags?\b|balls?\b|leaves?\b|leaf\b|towels?\b|cloths?\b|cakes?\b|biscuits?\b|breads?\b|strainers?\b|pots?\b|kettles?\b|cups?\b|spoons?\b)[a-zA-Z])",
+            re.IGNORECASE,
+        ),
+        r"\1 tsp",
+    ),
+    (re.compile(r"(\b\d+\s+\d+/\d+|\b\d+/\d+|\b\d+(?:\.\d+)?)\s*ts\.?(?=\s|$|,|;)", re.IGNORECASE), r"\1 tsp"),
+    # Single-letter case-sensitive culinary shorthand
+    (re.compile(r"(\b\d+\s+\d+/\d+|\b\d+/\d+|\b\d+(?:\.\d+)?)\s*T\.?(?=\s|$|,|;)"), r"\1 tbsp"),
+    (re.compile(r"(\b\d+\s+\d+/\d+|\b\d+/\d+|\b\d+(?:\.\d+)?)\s*t\.?(?=\s|$|,|;)"), r"\1 tsp"),
+    (re.compile(r"(\b\d+\s+\d+/\d+|\b\d+/\d+|\b\d+(?:\.\d+)?)\s*C\.?(?=\s|$|,|;)"), r"\1 cup"),
+    (re.compile(r"\bpkgs?\.?(?=\s|$|,|;)", re.IGNORECASE), "pkg"),
+    (re.compile(r"\bpts?\.?(?=\s|$|,|;)", re.IGNORECASE), "pint"),
+    (re.compile(r"\bqts?\.?(?=\s|$|,|;)", re.IGNORECASE), "quart"),
+    (re.compile(r"\bozs?\.?(?=\s|$|,|;)", re.IGNORECASE), "oz"),
+    (re.compile(r"\blbs?\.?(?=\s|$|,|;)", re.IGNORECASE), "lb"),
+    (re.compile(r"\bc\.(?=\s|$|,|;)", re.IGNORECASE), "cup"),
 ]
 
 

@@ -10,7 +10,8 @@ Your objective is to determine which candidate card faces (if any) continue the 
 CRITICAL INSTRUCTIONS:
 1. CONTINUATIONS:
    - Identify candidate faces that directly continue the recipe on the Anchor face: the next side, the front of the next card, or a later card of the SAME recipe.
-   - Judge continuity from the text: a sentence or ingredient list cut off at the end of the Anchor that resumes at the top of the candidate, continuing step numbers (e.g. 4 -> 5), continuation markers ("over", "cont'd", "card 2", "see next card"), directions that use ingredients listed on the Anchor, matching handwriting/ink/stock.
+   - If a "Prior recipe context" block is shown (earlier faces of the recipe already linked before the Anchor), use BOTH the Anchor face and that prior title/ingredients context to judge whether any candidate continues the same recipe onto a subsequent card (e.g., "Card 2: <Title> (cont.)", continuing step numbers, or directions using those ingredients).
+   - Judge continuity from the text: a sentence or ingredient list cut off at the end of the Anchor that resumes at the top of the candidate, continuing step numbers (e.g. 4 -> 5), continuation markers ("over", "cont'd", "card 2", "see next card"), directions that use ingredients listed on the Anchor or prior faces, matching handwriting/ink/stock.
    - A candidate that begins a DIFFERENT recipe (its own new title at the top and its own complete ingredient list) does not continue the Anchor, even if it is the same kind of dish.
    - List the chosen candidates in strict reading sequence order (e.g. ["Candidate 2", "Candidate 1"]).
    - If NONE of the candidates continue the Anchor recipe, return an empty list or ["none"] for continuations.
@@ -22,6 +23,7 @@ CRITICAL INSTRUCTIONS:
    - Prefer quoting boundary regions (the last lines of the Anchor face and the first lines of candidate faces, titles, and continuation markers) which explicitly establish the cross-card transition.
    - If rejecting candidates, cite visible text showing incompatibility (e.g. a different recipe title at the top of the candidate).
    - NEVER invent, paraphrase, or hallucinate text. Every quote MUST be an exact verbatim substring visible on the cards.
+   - Output raw verbatim text directly WITHOUT prefixing quotes with "Anchor:" or "Candidate 1:" and WITHOUT joining distant lines with "..." ellipses.
 4. CONFIDENCE:
    - Provide a confidence score between 0.0 and 1.0 reflecting your certainty in the continuation determination and ordering.
 5. REASONING:

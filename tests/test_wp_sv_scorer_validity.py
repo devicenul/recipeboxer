@@ -430,3 +430,36 @@ class TestCategoryGroundingInGt:
         # Must contain GT faces count
         assert "1-card" in categories
         assert categories["1-card"]["bcubed_f1"] is None
+
+
+def test_match_recipes_by_content_blocks_disjoint_card_faces() -> None:
+    """Predictions and GT recipes on disjoint physical cards must not cross-match on baking vocabulary."""
+    preds = [
+        {
+            "image_ids": ["card_other.jpg"],
+            "recipe": {
+                "title": "Vanilla Bean Wafers",
+                "ingredients": ["2 cups flour", "1 cup sugar", "1/2 cup butter"],
+                "directions": ["Mix and bake until golden."],
+            },
+        }
+    ]
+    golds = [
+        {
+            "faces": ["card_target.jpg"],
+            "structured": {
+                "title": "Sugar Butter Cookies",
+                "ingredients": ["2 cups flour", "1 cup sugar", "1/2 cup butter"],
+                "directions": ["Mix and bake until golden."],
+            },
+        }
+    ]
+
+    matched, unmat_p, unmat_g = match_recipes_by_content(preds, golds, min_overlap=0.10)
+    assert matched == []
+    assert unmat_p == [0]
+    assert unmat_g == [0]
+
+    # When require_face_overlap=False, content overlap still matches
+    matched_any, _, _ = match_recipes_by_content(preds, golds, min_overlap=0.10, require_face_overlap=False)
+    assert len(matched_any) == 1

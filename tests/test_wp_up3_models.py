@@ -213,3 +213,82 @@ async def test_consistency_second_read_failure_is_bounded_and_described(exc: Bas
     msg = warns[0].message.split("failed:", 1)[-1].strip()
     assert msg  # never an empty reason
     assert out.confidence == recipe.confidence
+
+
+def test_recipe_feature_map_reads_card_ocr_without_altering_line_gating() -> None:
+    """Card-level ocr_confidence feeds recipe features cleanly even when line confidences remain 1.0."""
+    from recipeboxer.correlation.linkmodel import recipe_feature_map
+    from recipeboxer.models.recipe import IngredientLine, RecipeSection, Step
+
+    r = Recipe(
+        title="Oatmeal Drop Cookies",
+        sections=[
+            RecipeSection(
+                ingredients=[
+                    IngredientLine(original_text="1 cup oats", source_face=0),
+                    IngredientLine(original_text="1/2 cup honey", source_face=1),
+                ],
+                steps=[Step(original_text="Bake until golden.", source_face=1)],
+            )
+        ],
+    )
+    fps = [
+        _fp("c1", CardRole.SEQUENCE_START, ocr_confidence=0.88),
+        _fp("c2", CardRole.SEQUENCE_CONTINUATION, ocr_confidence=0.54),
+    ]
+    fmap = recipe_feature_map(0.90, r, 2, fps=fps)
+    assert fmap["min_ocr_conf"] == pytest.approx(0.54)
+    assert r.needs_review() is False  # does not trigger extra consistency spend on clean recipes
+
+
+def test_recipe_feature_map_aligns_legacy_and_extended_models_and_temperature() -> None:
+    from recipeboxer.correlation.linkmodel import recipe_feature_map, recipe_feature_vector
+    from recipeboxer.models.domain import InkInfo, InkType
+    from recipeboxer.models.recipe import IngredientLine, Legibility, RecipeSection, Step
+
+    r = Recipe(
+        title="Grandma's Cornbread",
+        sections=[
+            RecipeSection(
+                ingredients=[
+                    IngredientLine(original_text="1 cup meal", confidence=0.62),
+                    IngredientLine(
+                        original_text="[illegible: torn] sugar",
+                        confidence=0.62,
+                        legibility=Legibility.ILLEGIBLE,
+                    ),
+                ],
+                steps=[Step(original_text="Bake at 400F.", confidence=0.62)],
+            )
+        ],
+    )
+    fps = [
+        _fp(
+            "c1",
+            CardRole.STANDALONE,
+            ink=InkInfo(ink_type=InkType.FOUNTAIN_PEN),
+            script_descriptor="cursive handwriting",
+            ocr_confidence=0.58,
+            degraded=True,
+            contains_multiple_recipes=True,
+        )
+    ]
+    fmap = recipe_feature_map(0.82, r, 1, fps=fps)
+    assert fmap["frac_illegible_lines"] == pytest.approx(1.0 / 3.0)
+    assert fmap["has_handwritten"] == 1.0
+    assert fmap["min_ocr_conf"] == pytest.approx(0.58)
+    assert fmap["any_degraded"] == 1.0
+    assert fmap["any_multi_crop"] == 1.0
+    assert len(recipe_feature_vector(0.82, r, 1, fps=fps)) == len(RECIPE_FEATURES)
+
+    # Legacy 15-feature model must still score cleanly via name alignment
+    legacy_m = LogisticModel(RECIPE_FEATURES[:15], coef=np.zeros(15), intercept=1.5)
+    assert recipe_confidence(0.82, r, 1, models=Up3Models({"recipe": legacy_m}), fps=fps) == pytest.approx(
+        1.0 / (1.0 + np.exp(-1.5)), abs=1e-3
+    )
+
+    # Temperature scaling must soften overconfident logits (temperature > 1.0)
+    logits = np.full(30, 3.0)
+    y = np.array([1.0] * 12 + [0.0] * 18)  # 40% positive vs ~95% raw sigmoid(3.0)
+    temp = legacy_m.fit_temperature_from_logits(logits, y)
+    assert temp > 1.5

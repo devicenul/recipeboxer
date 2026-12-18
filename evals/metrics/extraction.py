@@ -576,11 +576,25 @@ def recipe_content_similarity(
     return float(inter / union) if union > 0 else 0.0
 
 
+def _extract_face_ids(entry: Any) -> Set[str]:
+    """Normalizes image/face IDs on a prediction or gold recipe dict (basename only)."""
+    if not isinstance(entry, dict):
+        return set()
+    raw = entry.get("image_ids") or entry.get("faces") or []
+    out: Set[str] = set()
+    for f in raw:
+        s = str(f or "").strip()
+        if s:
+            out.add(s.replace("\\", "/").rsplit("/", 1)[-1])
+    return out
+
+
 def match_recipes_by_content(
     pred_recipes: Sequence[Dict[str, Any]],
     gold_recipes: Sequence[Dict[str, Any]],
     *,
     min_overlap: float = 0.10,
+    require_face_overlap: bool = True,
 ) -> Tuple[List[Tuple[int, int, float]], List[int], List[int]]:
     """Principled extraction evaluation matching protocol using content similarity.
 
@@ -631,10 +645,18 @@ def match_recipes_by_content(
     if n_gold == 0:
         return [], list(range(n_pred)), []
 
+    pred_face_sets = [_extract_face_ids(pr) for pr in pred_recipes]
+    gold_face_sets = [_extract_face_ids(gr) for gr in gold_recipes]
+
     sim_matrix = np.zeros((n_pred, n_gold), dtype=np.float64)
     for i, pr in enumerate(pred_recipes):
         p_struct = pr.get("recipe", pr) if isinstance(pr, dict) else pr
+        p_faces = pred_face_sets[i]
         for j, gr in enumerate(gold_recipes):
+            g_faces = gold_face_sets[j]
+            # Disjoint physical cards cannot match as the same recipe merely from shared baking vocabulary
+            if require_face_overlap and p_faces and g_faces and p_faces.isdisjoint(g_faces):
+                continue
             g_struct = gr.get("structured", gr) if isinstance(gr, dict) else gr
             g_verb = gr.get("verbatim") if isinstance(gr, dict) else None
             sim_matrix[i, j] = recipe_content_similarity(p_struct, g_struct, g_verb)

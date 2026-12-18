@@ -282,6 +282,43 @@ def test_to_scoring_dict_shape():
     assert scoring_dict["notes"] == ["Best served warm."]
 
 
+def test_to_scoring_dict_uses_normalized_fallback_when_normalized():
+    """Normalized quantity/unit flow through to_scoring_dict when normalize_recipe has run."""
+    recipe = Recipe(
+        title="Archival Scoring Recipe",
+        sections=[
+            RecipeSection(
+                ingredients=[
+                    IngredientLine(
+                        original_text="1 # butter",
+                        quantity=None,
+                        unit=None,
+                        item="1 # butter",
+                        normalized_text="1 lb butter",
+                        normalized_quantity=1.0,
+                        normalized_unit="lb",
+                    ),
+                    IngredientLine(
+                        original_text="2 eggs",
+                        quantity="2",
+                        unit="eggs",
+                        item="eggs",
+                        normalized_text="2 eggs",
+                        normalized_quantity=2.0,
+                        normalized_unit=None,
+                    ),
+                ],
+                steps=[],
+            )
+        ],
+    )
+    scoring_dict = recipe.to_scoring_dict()
+    assert scoring_dict["ingredients"][0]["quantity"] == "1"
+    assert scoring_dict["ingredients"][0]["unit"] == "lb"
+    assert scoring_dict["ingredients"][1]["quantity"] == "2"
+    assert scoring_dict["ingredients"][1]["unit"] is None
+
+
 def test_round_trip_json_serialization():
     """Tests round-trip JSON serialization and validation."""
     pie = Recipe(

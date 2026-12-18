@@ -203,6 +203,32 @@ def _valid_auto_split_regions(
     return []
 
 
+def _looks_like_incoming_continuation(
+    reg: CardRegion,
+    fp: Optional[VisualFingerprint],
+    prev_last_reg: Optional[CardRegion],
+) -> bool:
+    """True when the first region on a multi-recipe face looks like a continuation from the prior card."""
+    if getattr(fp, "text_cut_off_start", False) is True:
+        return True
+    label_raw = getattr(reg, "label", None)
+    label_clean = str(label_raw).strip() if label_raw else ""
+    if not label_clean:
+        return True
+    label_low = label_clean.lower()
+    if any(cue in label_low for cue in ("cont", "continued", "part 2", "page 2")):
+        return True
+    prev_label_raw = getattr(prev_last_reg, "label", None) if prev_last_reg is not None else None
+    prev_label = str(prev_label_raw).strip().lower() if prev_label_raw else ""
+    if prev_label and (label_low == prev_label or label_low in prev_label or prev_label in label_low):
+        return True
+    raw_titles = getattr(fp, "visible_titles", None) or []
+    visible_set = {str(t).strip().lower() for t in raw_titles if str(t or "").strip()}
+    if visible_set and label_low not in visible_set:
+        return True
+    return False
+
+
 def build_auto_approvals(
     proposals: Sequence[CorrelationProposal],
     fingerprints: Dict[str, VisualFingerprint],
@@ -246,6 +272,68 @@ def build_auto_approvals(
                         )
                     )
                 continue
+
+        if len(cids) >= 2:
+            bbox_regions_by_cid: Dict[str, List[CardRegion]] = {
+                cid: [r for r in _valid_auto_split_regions(fingerprints.get(cid)) if r.bbox is not None]
+                for cid in cids
+            }
+            if not any(len(regs) >= 2 for regs in bbox_regions_by_cid.values()):
+                approvals.append(
+                    CardPairApproval(
+                        proposal_id=p.proposal_id,
+                        card_ids=cids,
+                        decision=HITLDecision.APPROVE,
+                    )
+                )
+                continue
+
+            chain_regions: List[CardRegion] = []
+            consumed_by_cid: Dict[str, set[int]] = {cid: set() for cid in cids}
+            chain_cids_seen: set[str] = set()
+            for i, cid in enumerate(cids):
+                regs = bbox_regions_by_cid[cid]
+                if len(regs) < 2:
+                    continue
+                if i > 0:
+                    prev_regs = bbox_regions_by_cid.get(cids[i - 1], [])
+                    prev_last = prev_regs[-1] if len(prev_regs) >= 2 else None
+                    if (
+                        _looks_like_incoming_continuation(regs[0], fingerprints.get(cid), prev_last)
+                        and cid not in chain_cids_seen
+                    ):
+                        chain_regions.append(regs[0])
+                        chain_cids_seen.add(cid)
+                        consumed_by_cid[cid].add(0)
+                if i < len(cids) - 1 and cid not in chain_cids_seen:
+                    chain_regions.append(regs[-1])
+                    chain_cids_seen.add(cid)
+                    consumed_by_cid[cid].add(len(regs) - 1)
+
+            approvals.append(
+                CardPairApproval(
+                    proposal_id=p.proposal_id,
+                    card_ids=cids,
+                    decision=HITLDecision.APPROVE,
+                    regions=chain_regions,
+                )
+            )
+            for cid in cids:
+                regs = bbox_regions_by_cid[cid]
+                if len(regs) < 2:
+                    continue
+                for r_idx, reg in enumerate(regs):
+                    if r_idx in consumed_by_cid[cid]:
+                        continue
+                    approvals.append(
+                        CardPairApproval(
+                            proposal_id=f"{p.proposal_id}_{cid}_reg_{r_idx + 1}",
+                            card_ids=[cid],
+                            decision=HITLDecision.APPROVE,
+                            regions=[reg],
+                        )
+                    )
+            continue
 
         approvals.append(
             CardPairApproval(

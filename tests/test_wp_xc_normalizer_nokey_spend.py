@@ -265,6 +265,251 @@ class TestWPXCDomainNormalizers:
         assert any("Save 25¢" in w.message for w in ad_warnings)
         assert any("Coupon expires" in w.message for w in ad_warnings)
 
+    def test_pound_hash_archaic_units_and_ditto_chains(self):
+        """Verifies '#' -> lb, archaic tsp/tbsp, ditto chain resolution, and edge-case boundaries."""
+        assert parse_unambiguous_unit("#") == "lb"
+        assert parse_unambiguous_unit("teas.") == "tsp"
+        assert parse_unambiguous_unit("tea s.") == "tsp"
+        assert parse_unambiguous_unit("tbls.") == "tbsp"
+        assert parse_unambiguous_unit("tb.") == "tbsp"
+        assert parse_unambiguous_unit("ts.") == "tsp"
+        assert parse_unambiguous_unit('"') is None
+        assert parse_unambiguous_unit("do.") is None
+
+        recipe = Recipe(
+            title="Synthetic Vintage Shortbread & Spiced Topping",
+            sections=[
+                RecipeSection(
+                    name="Shortbread",
+                    ingredients=[
+                        # Leading ditto with NO previous unit must NOT fabricate a unit
+                        IngredientLine(original_text='1 " salt', quantity="1", unit='"', item="salt"),
+                        # Pound '#' and long ditto chain
+                        IngredientLine(original_text="1 # butter", quantity="1", unit="#", item="butter"),
+                        IngredientLine(original_text='1 " sugar', quantity="1", unit='"', item="sugar"),
+                        IngredientLine(original_text="2 '' flour", quantity="2", unit="''", item="flour"),
+                        IngredientLine(original_text="1/2 do. raisins", item="raisins"),
+                        IngredientLine(original_text="1 ″ cocoa", quantity="1", unit="″", item="cocoa"),
+                        # Pre-resolved unit from LLM with ditto mark still verbatim in original_text
+                        IngredientLine(original_text='1/4 " walnuts', quantity="1/4", unit="lb", item="walnuts"),
+                        # Unitless non-ditto line MUST reset chain so subsequent ditto cannot leak 'lb'
+                        IngredientLine(original_text="2 eggs", quantity="2", item="eggs"),
+                        IngredientLine(original_text='1 " vanilla sugar', quantity="1", unit='"', item="vanilla sugar"),
+                        # Inch measurements must NOT be mistaken for ditto marks
+                        IngredientLine(original_text='9" pie pan buttered', item='9" pie pan buttered'),
+                        IngredientLine(original_text='2 1" cubes butter', quantity="2", item='1" cubes butter'),
+                        # Can size '#' must NOT become lb
+                        IngredientLine(original_text="1 #2 can peaches", quantity="1", unit="can", item="#2 can peaches"),
+                    ],
+                ),
+                RecipeSection(
+                    name="Spiced Topping",
+                    ingredients=[
+                        # Section boundary resets last_unit
+                        IngredientLine(original_text='1 " nutmeg', quantity="1", unit='"', item="nutmeg"),
+                        IngredientLine(original_text="1 teas. cinnamon", item="cinnamon"),
+                        IngredientLine(original_text="1 tbls. brown sugar", item="brown sugar"),
+                        IngredientLine(original_text="1 tea s. ginger", quantity="1", unit="tea s.", item="ginger"),
+                    ],
+                ),
+            ],
+        )
+
+        normalized = normalize_recipe(recipe)
+        sec1 = normalized.sections[0].ingredients
+        sec2 = normalized.sections[1].ingredients
+
+        # Leading ditto cannot fabricate
+        assert sec1[0].original_text == '1 " salt'
+        assert sec1[0].normalized_unit is None
+
+        # '#' -> 'lb' and multi-line ditto chain propagation with verbatim original_text
+        assert sec1[1].original_text == "1 # butter"
+        assert sec1[1].normalized_unit == "lb"
+        assert sec1[1].normalized_text == "1 lb butter"
+
+        assert sec1[2].original_text == '1 " sugar'
+        assert sec1[2].normalized_unit == "lb"
+        assert sec1[2].normalized_text == "1 lb sugar"
+
+        assert sec1[3].original_text == "2 '' flour"
+        assert sec1[3].normalized_unit == "lb"
+        assert sec1[3].normalized_text == "2 lb flour"
+
+        assert sec1[4].original_text == "1/2 do. raisins"
+        assert sec1[4].normalized_quantity == 0.5
+        assert sec1[4].normalized_unit == "lb"
+        assert sec1[4].normalized_text == "1/2 lb raisins"
+
+        assert sec1[5].original_text == "1 ″ cocoa"
+        assert sec1[5].normalized_unit == "lb"
+        assert sec1[5].normalized_text == "1 lb cocoa"
+
+        assert sec1[6].original_text == '1/4 " walnuts'
+        assert sec1[6].normalized_unit == "lb"
+        assert sec1[6].normalized_text == "1/4 lb walnuts"
+
+        # Unitless non-ditto resets chain
+        assert sec1[7].normalized_quantity == 2.0
+        assert sec1[7].normalized_unit is None
+        assert sec1[8].normalized_unit is None
+
+        # Inch measurements and can sizes preserved
+        assert sec1[9].normalized_unit is None
+        assert sec1[9].normalized_text == '9" pie pan buttered'
+        assert sec1[10].normalized_unit is None
+        assert sec1[11].normalized_unit == "can"
+        assert "lb" not in sec1[11].normalized_text
+
+        # Section boundary reset + archaic abbreviations
+        assert sec2[0].normalized_unit is None
+        assert sec2[1].normalized_unit == "tsp"
+        assert sec2[1].normalized_text == "1 tsp cinnamon"
+        assert sec2[2].normalized_unit == "tbsp"
+        assert sec2[2].normalized_text == "1 tbsp brown sugar"
+        assert sec2[3].normalized_unit == "tsp"
+        assert sec2[3].normalized_text == "1 tsp ginger"
+
+    def test_direction_only_ingredient_note_and_idempotency(self):
+        """Verifies IngredientLine.note surfaces cleanly in normalized_text and display_text without mutating original_text."""
+        line = IngredientLine(
+            original_text="milk",
+            quantity=None,
+            unit=None,
+            item="milk",
+            note="from directions; no amount specified",
+        )
+        assert line.display_text == "milk (from directions; no amount specified)"
+
+        recipe = Recipe(
+            title="Synthetic Quick Drop Biscuits",
+            sections=[
+                RecipeSection(
+                    ingredients=[
+                        IngredientLine(original_text="2 cups flour", quantity="2", unit="cups", item="flour"),
+                        line,
+                    ],
+                    steps=[Step(original_text="Stir in enough milk to form a soft dough.")],
+                )
+            ],
+        )
+
+        norm1 = normalize_recipe(recipe)
+        norm2 = normalize_recipe(norm1)
+
+        ing = norm2.sections[0].ingredients[1]
+        assert ing.original_text == "milk"
+        assert ing.normalized_quantity is None
+        assert ing.normalized_unit is None
+        assert ing.normalized_text == "milk (from directions; no amount specified)"
+        assert ing.display_text == "milk (from directions; no amount specified)"
+
+    def test_non_unit_sanitization_compound_modifiers_and_bouillon_cubes(self):
+        """Verifies eggs/prep/size words stay unitless, compound units strip modifiers, and cubes stays valid."""
+        assert parse_unambiguous_unit("eggs") is None
+        assert parse_unambiguous_unit("Egg") is None
+        assert parse_unambiguous_unit("large") is None
+        assert parse_unambiguous_unit("beaten") is None
+        assert parse_unambiguous_unit("chop") is None
+        assert parse_unambiguous_unit("cubed") is None
+        assert parse_unambiguous_unit("cubes") == "cube"
+        assert parse_unambiguous_unit("level tsp") == "tsp"
+        assert parse_unambiguous_unit("heaping T.") == "tbsp"
+        assert parse_unambiguous_unit("large teaspoon") == "tsp"
+        assert parse_unambiguous_unit("large coffee cup") == "cup"
+        assert parse_unambiguous_unit("T. B. P.") == "tbsp"
+
+        recipe = Recipe(
+            title="Synthetic Savory Bouillon Stew",
+            sections=[
+                RecipeSection(
+                    ingredients=[
+                        IngredientLine(original_text="2 eggs, well beaten", quantity="2", unit="eggs", item="eggs", preparation="well beaten"),
+                        IngredientLine(original_text="3 large eggs", quantity="3", unit="large", item="eggs"),
+                        IngredientLine(original_text="1 small carrot", quantity="1", unit="small", item="carrot"),
+                        IngredientLine(original_text="6 cubed potatoes", quantity="6", unit="cubed", item="potatoes"),
+                        IngredientLine(original_text="2 cubes bouillon", quantity="2", unit="cubes", item="bouillon"),
+                        IngredientLine(original_text="1 level tsp baking soda", item="baking soda"),
+                        IngredientLine(original_text="1 large coffee cup sugar", item="sugar"),
+                        IngredientLine(original_text="2 T. B. P. melted butter", item="melted butter"),
+                        IngredientLine(original_text="3 tart persimmons", quantity="3", unit="persimmon", item="tart persimmons"),
+                    ]
+                )
+            ],
+        )
+
+        ings = normalize_recipe(recipe).sections[0].ingredients
+        assert ings[0].normalized_unit is None
+        assert ings[1].normalized_unit is None
+        assert ings[2].normalized_unit is None
+        assert ings[3].normalized_unit is None
+        assert ings[4].normalized_unit == "cube"
+        assert ings[5].normalized_unit == "tsp"
+        assert ings[6].normalized_unit == "cup"
+        assert ings[7].normalized_unit == "tbsp"
+        assert ings[7].normalized_text == "2 tbsp melted butter"
+        # Unrecognized item echo ('persimmon' in 'tart persimmons') stripped
+        assert ings[8].normalized_unit is None
+
+    def test_hyphenated_units_archaic_tea_and_pinch_dash(self):
+        recipe = Recipe(
+            title="Pound Cake & Spice Notes",
+            sections=[
+                RecipeSection(
+                    ingredients=[
+                        IngredientLine(original_text="1-lb. of sugar", item="sugar"),
+                        IngredientLine(original_text="1-lb of butter", item="butter"),
+                        IngredientLine(original_text="1-2 cups flour", item="flour"),
+                        IngredientLine(original_text="1. lb. of sugar", item="sugar"),
+                        IngredientLine(original_text="1.5 cups flour", item="flour"),
+                        IngredientLine(original_text="1 tea ginger", item="ginger"),
+                        IngredientLine(original_text="1/2 tea nutmeg", item="nutmeg"),
+                        IngredientLine(original_text="1 tea B. Powder.", item="baking powder"),
+                        IngredientLine(original_text="1/2 tea Salt.", item="salt"),
+                        IngredientLine(original_text="2 tea bags", item="tea bags"),
+                        IngredientLine(original_text="1 cup tea", item="tea"),
+                        IngredientLine(original_text="pinch salt", item="salt", note="pinch"),
+                        IngredientLine(original_text="a pinch of nutmeg", item="nutmeg"),
+                        IngredientLine(original_text="dash of cayenne", item="cayenne"),
+                    ]
+                )
+            ],
+        )
+
+        ings = normalize_recipe(recipe).sections[0].ingredients
+        # Hyphenated <qty>-<unit>
+        assert ings[0].original_text == "1-lb. of sugar"
+        assert "1 lb" in ings[0].normalized_text
+        assert ings[0].normalized_quantity == 1.0
+        assert ings[0].normalized_unit == "lb"
+        assert ings[1].normalized_quantity == 1.0
+        assert ings[1].normalized_unit == "lb"
+        # Range '1-2 cups' must stay unparsed
+        assert ings[2].normalized_quantity is None
+        # Period-separated '1. lb.' and decimal '1.5 cups'
+        assert ings[3].normalized_quantity == 1.0
+        assert ings[3].normalized_unit == "lb"
+        assert "1 lb" in ings[3].normalized_text
+        assert ings[4].normalized_quantity == 1.5
+        assert ings[4].normalized_unit == "cup"
+
+        # Archaic bare '<qty> tea <ingredient>' -> tsp, preserving tea-item phrases
+        for idx in (5, 6, 7, 8):
+            assert ings[idx].normalized_unit == "tsp", f"idx={idx}: {ings[idx]}"
+            assert "tsp" in ings[idx].normalized_text
+        assert ings[9].normalized_unit is None
+        assert "tsp" not in ings[9].normalized_text
+        assert ings[10].normalized_unit == "cup"
+        assert "tsp" not in ings[10].normalized_text
+
+        # Unmeasured leading pinch / dash preserved as normalized_unit without fabricating qty
+        assert ings[11].normalized_quantity is None
+        assert ings[11].normalized_unit == "pinch"
+        assert ings[12].normalized_quantity is None
+        assert ings[12].normalized_unit == "pinch"
+        assert ings[13].normalized_quantity is None
+        assert ings[13].normalized_unit == "dash"
+
 
 # ============================================================================
 # PART 2: X12 No-Key State Tests
