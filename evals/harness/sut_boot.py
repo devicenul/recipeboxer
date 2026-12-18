@@ -59,6 +59,17 @@ SYSTEM_READ_ROOTS = (
     "/run/systemd/resolve",
 )
 
+if sys.platform == "darwin":
+    SYSTEM_READ_ROOTS = SYSTEM_READ_ROOTS + (
+        "/System/Library",
+        "/private/etc",
+        "/private/var/db/timezone",
+        "/opt/homebrew/opt",
+        "/opt/homebrew/Cellar",
+        "/opt/homebrew/lib",
+        "/opt/homebrew/etc",
+    )
+
 
 def _norm(p: str) -> str:
     return os.path.normpath(os.path.abspath(p)).replace("\\", "/")
@@ -109,14 +120,21 @@ def _install_anti_cheat_audit_hook(
 
     # Interpreter-owned locations (venv / stdlib / site-packages / pycache) and the SUT package itself.
     interp_roots: List[str] = []
+    seen_interp: set[str] = set()
+
+    def _add_interp(raw: Optional[str]) -> None:
+        if not raw:
+            return
+        for cand in (_norm(raw), _norm(os.path.realpath(raw))):
+            if cand and cand not in seen_interp:
+                seen_interp.add(cand)
+                interp_roots.append(cand)
+
     for p in {sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix}:
-        if p:
-            interp_roots.append(_norm(p))
+        _add_interp(p)
     if getattr(sys, "pycache_prefix", None):
-        interp_roots.append(_norm(sys.pycache_prefix))  # type: ignore[arg-type]
-    pkg_dir = _package_dir()
-    if pkg_dir:
-        interp_roots.append(pkg_dir)
+        _add_interp(sys.pycache_prefix)  # type: ignore[arg-type]
+    _add_interp(_package_dir())
 
     denies: List[str] = [_norm(d) for d in deny_roots if d]
     # Always deny the project cache tree of the *current* HOME (defense in depth when HOME is not private).
