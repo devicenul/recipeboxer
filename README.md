@@ -11,13 +11,29 @@ RecipeBoxer is built for real-world kitchen archives: faded cursive index cards,
 1. **Bring your box as-is.** Scan or photograph cards into a local folder, drag-and-drop them in the web UI, or pull from Google Photos, Google Drive, or cloud storage (S3 / GCS). Re-running on a growing collection automatically skips cards already seen (via SHA-256 content hashing) so you never pay to process the same card twice.
 2. **Review groupings and multi-recipe pages side-by-side.** RecipeBoxer pairs fronts with backs and chains multi-card recipes (`Part 1 of N`), then pauses in a keyboard-driven review queue (`Space` to approve, `S` to skip, `B` to keep standalone, `X` to reject, `Tab` for alternate matches). You can reorder cards, split a cookbook page containing multiple recipes into separate cropped regions, and skip non-recipe clutter like blank backs or handwritten shopping lists.
 3. **Edit transcripts next to the original scan.** The 50/50 split-screen editor puts the card image beside the structured ingredients and directions, with synchronized pan/zoom (up to 400%), 90° rotation, brightness/contrast controls, and negative inversion for faint pencil. Ambiguous or damaged handwriting is marked with `UNCERTAIN` underlines or `[illegible: faded/stain/torn]` badges instead of being silently guessed.
-4. **Create lasting family artifacts.** Export your collection as:
-   - **Printable PDF & Heirloom Word (`.docx`) cookbooks** — chaptered by Course, Contributor, Tags, Alphabetical, or custom drag-and-drop order, with a Table of Contents and embedded card scans.
-   - **Google Docs** — formatted archival documents with embedded photos (via API or downloadable HTML).
-   - **Obsidian Markdown** — clean notes with YAML frontmatter and wikilink image embeds.
-   - **Paprika (`.paprikarecipes`) & Plan To Eat CSV** — ready for one-click import into recipe managers (strict 9-column RFC 4180 CSV with CRLF line endings for Plan To Eat).
-   - **Schema.org JSON-LD, Cooklang (`.cook`), and Raw JSON** — structured web, plain-text culinary markup, and lossless JSON backups.
-   - **Portable `.recipeboxer` project archives** — self-contained ZIP bundles holding your original scans, groupings, edits, and notes so you can back up, share, or merge boxes incrementally on another machine.
+4. **Create lasting family artifacts.** Organize recipes by Course, Contributor, Tags, Alphabetical, or custom drag-and-drop order, then export into the formats below—from print-ready cookbooks to recipe apps and long-term backups.
+
+---
+
+## Output Formats & Family Artifacts
+
+### Cookbooks to Print & Share
+All three document formats share RecipeBoxer's curation toolbar: pick from 5 grouping presets (**Course**, **Contributor**, **Tags**, **Alphabetical**, or **Custom** drag-and-drop order) to generate chapter divider pages and a styled Table of Contents.
+
+- **Printable PDF:** Print-ready heirloom cookbook with a title page, right-aligned dot-leader Table of Contents, page numbering, and embedded card scans. Multi-recipe pages are cropped down to each recipe's region by default, and shared full-page images are deduplicated once inside the PDF to keep file sizes small.
+- **Heirloom Word (`.docx`):** Fully editable Microsoft Word / LibreOffice cookbook with chapter dividers, metadata tables, and embedded card photos—ideal when relatives want to add family stories, photos, or custom cover notes before printing.
+- **Google Docs:** Exports directly to a formatted Google Doc (or a downloadable HTML archive fallback) with embedded card images for easy online family collaboration.
+
+### Everyday Cooking & Recipe Apps
+- **Paprika (`.paprikarecipes`):** Compressed gzip archive ready for one-click import into Paprika, with each recipe's hero card photo (cropped automatically when split from a multi-recipe page) embedded cleanly.
+- **Plan To Eat CSV:** Bulk-import spreadsheet built to Plan To Eat's strict 9-column RFC 4180 CSV spec with CRLF line endings.
+- **Cooklang (`.cook`):** Plain-text culinary markup annotating `@ingredient{}`, `#cookware{}`, and `~timer{}` inline for Cooklang-compatible apps and CLI tools.
+
+### Notes, Web & Long-Term Backups
+- **Obsidian Markdown (`.md`):** Clean recipe notes with YAML frontmatter (`source_regions` metadata included) and shared `![[image.jpg]]` wikilink embeds so your vault keeps a single copy of each scanned page.
+- **Schema.org JSON-LD:** Standard `Recipe` structured data (`@graph`, `HowToStep`, ISO 8601 durations) ready for recipe blogs or static web sites.
+- **Raw JSON:** Complete, lossless `RecipeSchema` JSON export for custom scripts or archival data dumps.
+- **Portable `.recipeboxer` Project Archives:** Self-contained compressed project files storing your original card scans (content-addressed by SHA-256), groupings, review decisions, marginalia, and edited recipes. Save a project to share with family, pick up editing on another computer, or pass as a baseline when scanning more cards later.
 
 ---
 
