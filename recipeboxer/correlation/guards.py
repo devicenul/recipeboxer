@@ -40,7 +40,25 @@ PHYS_CONFLICT_LLR = -3.0
 GATE_CAP = 0.02               # probability assigned to gated (forbidden) links
 
 _WORD = re.compile(r"[a-z0-9]+")
-_CONT_MARKERS = ("cont", "continued", "card 2", "card 3", "page 2", "part 2", "side 2", "back", "finishing")
+_CONT_MARKERS = (
+    "cont", "continued", "card 2", "card 3", "card 4", "card 5",
+    "page 2", "page 3", "page 4", "part 2", "part 3", "part 4",
+    "pt 2", "pt. 2", "pt 3", "pt. 3", "side 2", "side 3", "back", "finishing",
+)
+_CONT_TITLE_RE = re.compile(
+    r"(?:\(\s*cont(?:'d|\.|inued)?\b|\bcont(?:'d|\.|inued)\b|\b(?:card|page|part|pt\.?|side)\s*#?\s*[2-9]\b)",
+    re.IGNORECASE,
+)
+
+
+def has_continuation_title(fp: Optional[VisualFingerprint]) -> bool:
+    """True when a card's visible_title contains an explicit continuation marker (e.g. 'Card 2', '(cont.)')."""
+    if fp is None:
+        return False
+    title = (getattr(fp, "visible_title", None) or "").strip()
+    if not title:
+        return False
+    return bool(_CONT_TITLE_RE.search(title))
 _HEAD_STOP = {
     "the", "and", "with", "for", "of", "a", "an", "to", "make", "how", "receipt", "recipe", "another", "way",
     "my", "our", "best", "old", "easy", "quick", "s", "in", "on", "or", "it", "very", "good",
@@ -225,7 +243,7 @@ def sv_positive_ok(quality: Optional[Tuple[int, int, float]], min_conf: float) -
 
 __all__ = [
     "DomainSupport", "boundary_words_per_line", "descriptor_pattern", "is_nonrecipe", "is_likely_reject",
-    "starts_new_recipe", "physical_conflict", "sv_quality", "sv_positive_ok", "OOD_FRAC", "GATE_CAP",
-    "STRICT_MIN_SV_CONF", "STRONG_MIN_SV_CONF", "PHYS_CONFLICT_LLR",
+    "has_continuation_title", "starts_new_recipe", "physical_conflict", "sv_quality", "sv_positive_ok",
+    "OOD_FRAC", "GATE_CAP", "STRICT_MIN_SV_CONF", "STRONG_MIN_SV_CONF", "PHYS_CONFLICT_LLR",
     "LIKELY_REJECT_CATEGORIES", "LIKELY_REJECT_CONFIDENCE", "BLANK_INK_DENSITY_THRESHOLD",
 ]

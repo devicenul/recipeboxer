@@ -135,6 +135,7 @@ def compute_raw_features(
     b: VisualFingerprint,
     *,
     images: Optional[ImageProvider] = None,
+    deck_idf: Optional[dict] = None,
 ) -> List[FeatureEvidence]:
     """Extracts raw pairwise features between candidate preceding card A and card B.
 
@@ -241,7 +242,7 @@ def compute_raw_features(
     # 5. Content features via WP-GB (lazy import with graceful fallback)
     try:
         from recipeboxer.correlation.content import content_features
-        c_feats = content_features(a, b)
+        c_feats = content_features(a, b, deck_idf=deck_idf)
         for cf in c_feats:
             features.append(FeatureEvidence(
                 name=cf.name,
@@ -278,7 +279,17 @@ def pair_evidence(
     card_id_a = getattr(a, "card_id", str(a))
     card_id_b = getattr(b, "card_id", str(b))
 
-    raw_features = compute_raw_features(a, b, images=images)
+    deck_idf = getattr(background, "deck_idf", None) if background is not None else None
+    if deck_idf:
+        try:
+            raw_features = compute_raw_features(a, b, images=images, deck_idf=deck_idf)
+        except TypeError as exc:
+            if "deck_idf" in str(exc):
+                raw_features = compute_raw_features(a, b, images=images)
+            else:
+                raise
+    else:
+        raw_features = compute_raw_features(a, b, images=images)
 
     evaluated_features: List[FeatureEvidence] = []
     content_evidence_used = False

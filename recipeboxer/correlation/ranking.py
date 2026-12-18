@@ -25,7 +25,13 @@ import numpy as np
 
 from recipeboxer.correlation.background import DeckBackground
 from recipeboxer.correlation.evidence import pair_evidence
-from recipeboxer.correlation.linkmodel import LogisticModel, card_descriptor, rank_feature_vector
+from recipeboxer.correlation.linkmodel import (
+    LogisticModel,
+    _title_header_overlap,
+    _titles_conflict,
+    card_descriptor,
+    rank_feature_vector,
+)
 from recipeboxer.ingestion.capture import _extract_time_seconds
 from recipeboxer.models.correlation import PairEvidence
 from recipeboxer.models.domain import VisualFingerprint
@@ -116,9 +122,10 @@ def ranked_candidates(
         out.candidates = {cid: [] for cid in ids}
         return out
 
-    # 1. All-pairs cheap prefilter (text/structure only).
+    # 1. All-pairs cheap prefilter (text/structure only) + lexical/continuation affinity.
     rows: List[Tuple[int, int]] = []
     X: List[np.ndarray] = []
+    lex_scores = np.zeros((n, n), dtype=float)
     for i in range(n):
         for j in range(n):
             if i == j:
@@ -126,22 +133,50 @@ def ranked_candidates(
             evt = _apply_filter(pair_evidence(fps[i], fps[j], background, images=None), feature_filter)
             X.append(rank_feature_vector(evt, desc[i], desc[j], fps[i], fps[j]))
             rows.append((i, j))
+            if _titles_conflict(fps[i], fps[j]) < 0.5:
+                feat_raw = {f.name: f.raw for f in evt.features if f.raw is not None}
+                xref = float(feat_raw.get("content_xref", 0.0) or 0.0)
+                step_c = float(feat_raw.get("step_continuity", 0.0) or 0.0)
+                mark_c = float(feat_raw.get("marker_evidence", 0.0) or 0.0)
+                sent_c = float(feat_raw.get("sentence_continuity", 0.0) or 0.0)
+                title_ov = _title_header_overlap(fps[i], fps[j])
+                lex_scores[i, j] = (
+                    2.0 * title_ov
+                    + 1.5 * xref
+                    + (1.0 if step_c >= 0.95 else 0.0)
+                    + (0.6 if mark_c >= 0.85 else 0.0)
+                    + (0.5 if sent_c >= 0.90 else 0.0)
+                )
     S = np.full((n, n), -np.inf)
     z = pre_model.logit(np.vstack(X))
     for (i, j), zz in zip(rows, z):
         S[i, j] = zz
     out.pre_logit = S
 
-    # 2. Pool: top-M out U top-M in U capture neighbours (with scan_order_mode injections).
+    # 2. Pool: top-M out U top-M in U lexical/continuation top-K U capture neighbours.
     m = min(pool_m, n - 1)
+    lex_out_k = min(10, n - 1)
+    lex_in_k = min(5, n - 1)
     pool: set = set()
     for i in range(n):
         top_out = sorted((j for j in range(n) if j != i), key=lambda j: (-float(S[i, j]), ids[j]))[:m]
         for j in top_out:
             pool.add((i, j))
+        top_lex_out = sorted(
+            (j for j in range(n) if j != i and lex_scores[i, j] > 0.25),
+            key=lambda j: (-float(lex_scores[i, j]), ids[j]),
+        )[:lex_out_k]
+        for j in top_lex_out:
+            pool.add((i, j))
     for j in range(n):
         top_in = sorted((i for i in range(n) if i != j), key=lambda i: (-float(S[i, j]), ids[i]))[:m]
         for i in top_in:
+            pool.add((i, j))
+        top_lex_in = sorted(
+            (i for i in range(n) if i != j and lex_scores[i, j] > 0.25),
+            key=lambda i: (-float(lex_scores[i, j]), ids[i]),
+        )[:lex_in_k]
+        for i in top_lex_in:
             pool.add((i, j))
 
     order = capture_order_indices(fps)
@@ -219,10 +254,24 @@ def ranked_candidates(
             if partner_r != r:
                 required_targets.append(ids[order[partner_r]])
 
-        if k_max > 0 and required_targets:
+        # Ensure capture-order required_targets AND top-3 lexical/continuation targets fit in chosen[:k_max].
+        a_idx = orig_by_id[cid]
+        lex_targets = [
+            ev.b
+            for _, ev in sorted(
+                ((lex_scores[a_idx, orig_by_id[ev.b]], ev) for _, ev in lst if lex_scores[a_idx, orig_by_id[ev.b]] >= 0.35),
+                key=lambda item: (-float(item[0]), item[1].b),
+            )[:3]
+        ]
+        all_priority_targets = list(required_targets)
+        for lt in lex_targets:
+            if lt not in all_priority_targets:
+                all_priority_targets.append(lt)
+
+        if k_max > 0 and all_priority_targets:
             ev_by_target = {ev.b: ev for _, ev in lst}
             protected: Set[str] = set()
-            for target_id in required_targets:
+            for target_id in all_priority_targets:
                 if any(ev.b == target_id for ev in chosen):
                     protected.add(target_id)
                     continue
