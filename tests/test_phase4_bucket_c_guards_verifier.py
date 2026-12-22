@@ -408,6 +408,15 @@ async def test_engine_rejects_unlinked_bare_stub_and_preserves_paired_title_fron
         first_lines=["Beet Salad"],
         last_lines=["Toss with dill"],
     )
+    omitted_bools_recipe = _fp(
+        "omitted_bools",
+        CardRole.STANDALONE,
+        "Rye Toast",
+        has_ingredients=None,
+        has_directions=None,
+        content_category="recipe",
+        first_lines=["Rye Toast"],
+    )
 
     eng = GroupingEngine(
         set_verifier=_StubVerifier(
@@ -417,7 +426,7 @@ async def test_engine_rejects_unlinked_bare_stub_and_preserves_paired_title_fron
         ),
     )
     res = await eng.group(
-        [title_front, back_note, bare_stub, degraded_stub, normal_recipe],
+        [title_front, back_note, bare_stub, degraded_stub, normal_recipe, omitted_bools_recipe],
         _MemImages(),
         settings=Settings(gemini_api_key=None),
     )
@@ -436,6 +445,10 @@ async def test_engine_rejects_unlinked_bare_stub_and_preserves_paired_title_fron
 
     assert ("normal_rec",) in props_by_cards
     assert props_by_cards[("normal_rec",)].recommended_action == "STANDALONE"
+
+    # Singleton with omitted (None) has_ingredients/has_directions must NOT be flagged LIKELY_REJECT
+    assert ("omitted_bools",) in props_by_cards
+    assert props_by_cards[("omitted_bools",)].recommended_action == "STANDALONE"
 
 
 # ---------------------------------------------------------------------------

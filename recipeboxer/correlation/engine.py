@@ -1050,7 +1050,14 @@ class GroupingEngine:
                 fp = fp_by_id.get(cid)
                 is_deg = bool(getattr(fp, "degraded", False))
                 likely_rej = bool(fp is not None and is_likely_reject(fp))
-                if can_verify and fp is not None and not is_deg and not likely_rej:
+                if (
+                    can_verify
+                    and fp is not None
+                    and not is_deg
+                    and not likely_rej
+                    and getattr(fp, "has_ingredients", None) is False
+                    and getattr(fp, "has_directions", None) is False
+                ):
                     desc_cid = desc_cache.setdefault(cid, card_descriptor(fp))
                     if is_nonrecipe(desc_cid, fp):
                         likely_rej = True
