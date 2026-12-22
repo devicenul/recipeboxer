@@ -194,6 +194,20 @@ def _format_fingerprint_text(
 
 
 TEXT_FIRST_MIN_OCR_CONF = 0.80
+TERSE_BACK_MAX_CHARS = 60
+SHOW_THROUGH_MULTIMODAL_THRESHOLD = 0.10
+
+
+def _is_terse_back_or_note(fp: VisualFingerprint) -> bool:
+    """True when a back-of-card / continuation_or_note face is terse or lacks recipe sections."""
+    cat = (getattr(fp, "content_category", None) or "").strip().lower()
+    is_back_or_note = getattr(fp, "looks_like_back", False) is True or cat == "continuation_or_note"
+    if not is_back_or_note:
+        return False
+    ft = (getattr(fp, "full_transcript", None) or "").strip()
+    has_ing = getattr(fp, "has_ingredients", None) is True
+    has_dir = getattr(fp, "has_directions", None) is True
+    return len(ft) < TERSE_BACK_MAX_CHARS or (not has_ing and not has_dir)
 
 
 def _can_use_text_first(fps: Sequence[VisualFingerprint]) -> bool:
@@ -209,7 +223,39 @@ def _can_use_text_first(fps: Sequence[VisualFingerprint]) -> bool:
         ocr_conf = getattr(fp, "ocr_confidence", None)
         if ocr_conf is not None and ocr_conf < TEXT_FIRST_MIN_OCR_CONF:
             return False
+        if _is_terse_back_or_note(fp):
+            return False
     return True
+
+
+def _has_bleed_through_signal(
+    anchor: VisualFingerprint,
+    candidates: Sequence[VisualFingerprint],
+    images: Optional[Any],
+) -> bool:
+    """True when any candidate has measurable reverse-side ink bleed-through with the anchor."""
+    if images is None or not candidates:
+        return False
+    try:
+        anchor_bytes = (images.get(anchor.card_id) if hasattr(images, "get") else None) or _fetch_image_bytes(
+            images, anchor
+        )
+        if not anchor_bytes:
+            return False
+        from recipeboxer.vision.physical_pairing import show_through_score
+
+        for cand in candidates:
+            cand_bytes = (images.get(cand.card_id) if hasattr(images, "get") else None) or _fetch_image_bytes(
+                images, cand
+            )
+            if not cand_bytes:
+                continue
+            score = show_through_score(anchor_bytes, cand_bytes)
+            if score is not None and float(score) >= SHOW_THROUGH_MULTIMODAL_THRESHOLD:
+                return True
+    except Exception:
+        return False
+    return False
 
 
 def _is_ambiguous_confidence(confidence: Optional[float]) -> bool:
@@ -790,7 +836,11 @@ class SetVerifier:
         )
 
         eff_text_first = self.use_text_first if use_text_first is None else use_text_first
-        if eff_text_first and _can_use_text_first([anchor] + candidates):
+        if (
+            eff_text_first
+            and _can_use_text_first([anchor] + candidates)
+            and not _has_bleed_through_signal(anchor, candidates, images)
+        ):
             text_result = await self._execute_verify_call(
                 anchor=anchor,
                 candidates=candidates,
@@ -958,7 +1008,11 @@ class SetVerifier:
 
         for idx, anchor, candidates, is_ext_anchor, prec, cache_key, chain_ctx in uncached:
             shuffled_candidates, label_to_card_id = self._prepare_shuffled_candidates(anchor, candidates)
-            is_tf = bool(eff_text_first and _can_use_text_first([anchor] + candidates))
+            is_tf = bool(
+                eff_text_first
+                and _can_use_text_first([anchor] + candidates)
+                and not _has_bleed_through_signal(anchor, candidates, images)
+            )
             has_any_transcript = any(
                 bool((getattr(fp, "full_transcript", None) or "").strip())
                 for fp in [anchor] + list(candidates)

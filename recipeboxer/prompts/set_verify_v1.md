@@ -8,6 +8,7 @@ Your objective is to determine which candidate card faces (if any) continue the 
 CRITICAL INSTRUCTIONS:
 1. CONTINUATIONS:
    - Identify candidate cards that form the continuation (e.g. back side, card 2, card 3) of the exact recipe on the Anchor card.
+   - Visible mirrored letterhead or ink bleed-through through the reverse of thin stationery, matching paper and handwriting, or a short back-of-card cooking note directly referencing the front dish or method is valid forensic continuity evidence.
    - List the chosen candidates in strict reading sequence order (e.g. ["Candidate 2", "Candidate 1"]).
    - If NONE of the candidates continue the Anchor recipe, return an empty list or ["none"] for continuations.
 2. REJECTED:

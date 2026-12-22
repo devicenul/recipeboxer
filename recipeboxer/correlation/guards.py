@@ -142,6 +142,13 @@ def is_nonrecipe(desc: Dict[str, float], fp: VisualFingerprint) -> bool:
         return False
     if float(desc.get("cont_header", 0.0)) >= 0.5 or float(desc.get("fwd_cue", 0.0)) >= 0.5:
         return False
+    if getattr(fp, "looks_like_back", False) is True:
+        return False
+    if (getattr(fp, "content_category", None) or "").strip().lower() == "continuation_or_note":
+        return False
+    role_str = str(getattr(getattr(fp, "role", None), "value", getattr(fp, "role", "")) or "").upper()
+    if "CONTINUATION" in role_str or "BACK" in role_str:
+        return False
     return True
 
 
