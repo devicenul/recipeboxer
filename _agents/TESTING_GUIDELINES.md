@@ -1,6 +1,6 @@
 # RecipeBoxer Testing Architecture & Quality Assurance Guidelines
 
-This document details the testing philosophy, multi-tier test pyramid, test execution procedures, and authoring guidelines for the **RecipeBoxer** platform.
+This document details the testing philosophy, multi-tier test pyramid, anti-cheat testing rules, test execution procedures (backend, frontend, CardForge, and black-box evals), and authoring guidelines for **RecipeBoxer**.
 
 ---
 
@@ -9,16 +9,16 @@ This document details the testing philosophy, multi-tier test pyramid, test exec
 The RecipeBoxer quality assurance framework is built upon four core principles:
 
 1. **Opaque-Box & Requirement-Driven**:
-   Tests validate external behaviors, REST contracts, SSE event payloads, and export outputs against formal specifications rather than internal private method calls.
+   Tests validate external behaviors, REST contracts, SSE event payloads, Schema v2 invariants, and export outputs against formal specifications rather than private internals.
 2. **Zero Mocking of Core Domain Logic**:
-   Production code paths (heuristic calculations, CIELAB color math, greedy bipartite optimization, CSV serialization, SQLite WAL operations) are never mocked or replaced with synthetic shortcuts.
-3. **100% Offline Testability**:
-   All test suites run completely offline without an active internet connection or live `GEMINI_API_KEY`, using high-fidelity offline simulators (`MockGeminiClient` in `tests/conftest.py` and mock API handlers in `frontend/src/utils/api.ts`).
+   Production domain logic (CIELAB color math, `DeckBackground` likelihood ratios, Hungarian `path_cover`, normalizers, RFC 4180 CSV serialization, SQLite WAL operations) is exercised directly rather than mocked away.
+3. **Strict Separation of Offline Behavior vs. Live/Scored Accuracy**:
+   Offline tests run completely without internet access or a live `GEMINI_API_KEY`, using deterministic test doubles (`ScriptedLLMClient` in `recipeboxer/ai/replay.py` and `MockGeminiClient` in `tests/conftest.py`).
 
-   > [!WARNING] Superseded by Writing Non-Cheating Tests (2026-10)
-   > Offline tests must assert **system behavior only**, never extraction or correlation accuracy. Previous practices asserting 100% offline extraction or pairing on corpus images relied on prohibited manifest lookups and canned recipes (INV-AC1, INV-AC3). True accuracy is measured exclusively in live and scoring suites.
+   > [!IMPORTANT]
+   > **Cardinal Rule (INV-AC1..INV-AC6)**: *Offline tests assert system behavior only; only live (`@pytest.mark.live`) and black-box scorer (`evals/score.py`) runs assert extraction or grouping accuracy.* Never assert corpus accuracy, CER, or pairing F1 in offline unit tests.
 4. **Zero Regression Policy**:
-   The repository maintains **2,205 passing automated tests** (1,848 Python pytest tests across Tiers 1–5 + 357 Frontend Vitest tests across 29 suites). Every code change must preserve 100% pass rates across all test suites.
+   Every code change must preserve 100% pass rates across all Python backend suites (`tests/`, 151 test files), anti-cheat suites (`tests/anticheat/`), Frontend Vitest suites (`frontend/tests/`, 35 test files), and CardForge suites (`cardforge/tests/`, 5 test files), plus a clean `cd frontend && npm run build`.
 
 ---
 
@@ -28,108 +28,112 @@ The RecipeBoxer quality assurance framework is built upon four core principles:
                                     ▲
                                    / \
                                   /   \
-                                 / T4  \     Tier 4: Real-World Scenarios (5 tests)
+                                 / T4  \     Tier 4: Real-World Workflows
                                 /-------\
-                               /  T3     \    Tier 3: Pairwise Combinations (10 tests)
+                               /  T3     \    Tier 3: Pairwise Subsystem Combinations
                               /-----------\
-                             /    T2       \   Tier 2: Boundary & Corner Cases (75 tests)
+                             /    T2       \   Tier 2: Boundary & Corner Cases
                             /---------------\
-                           /      T1         \  Tier 1: Isolated Feature Coverage (75 tests)
+                           /      T1         \  Tier 1: Isolated Feature Coverage
                           /-------------------\
-                         /   Tier 5 Hardening  \ Tier 5: Adversarial Stress & Concurrency
+                         / Tier 5 + Anti-Cheat \ Adversarial Stress, Concurrency & Canaries
                         +-----------------------+
 ```
 
-### Tier 1: Feature Coverage (75 Tests)
-- **Goal**: Verify core functional requirements for each of the 15 system features in isolation.
-- **Coverage**: At least 5 distinct unit/component tests per feature.
-- **Examples**: Fingerprint model validation, heuristic score calculations, CSV generation, SSE subscriber dispatch, route status responses.
-
-### Tier 2: Boundary Value Analysis & Edge Cases (75 Tests)
-- **Goal**: Verify system stability when subjected to edge inputs and malformed payloads.
-- **Coverage**: At least 5 boundary/corner tests per feature.
-- **Examples**: Empty strings, missing optional fields, zero concurrency values, corrupted image bytes, single-character recipe titles, non-ASCII Unicode tags, 10,000-character descriptions.
-
-### Tier 3: Pairwise Subsystem Combinations (10 Tests)
-- **Goal**: Test cross-cutting interactions between independent architectural subsystems.
-- **Examples**:
-  - Dark Theme + Invert Image Filter CSS synchronization.
-  - Ingestion Throttling + Real-time SSE event streaming.
-  - Multi-Card 3+ grouping + Split-screen Recipe Editor + Plan To Eat CSV export.
-
-### Tier 4: Real-World Application Scenarios (5 Tests)
-- **Goal**: Full lifecycle simulations mirroring end-user workflows.
-- **Examples**:
-  - 10-card vintage deck ingestion $\rightarrow$ correlation $\rightarrow$ HITL review with candidate replacement $\rightarrow$ inline editing $\rightarrow$ multi-format export download.
-
-### Tier 5: Adversarial Hardening & Concurrency Stress
-- **Goal**: Stress test database locks, connection failures, and serialization fuzzing.
-- **Examples**:
-  - SQLite WAL concurrent reader/writer race conditions.
-  - SSE connection drops and exponential backoff auto-reconnects.
-  - Strict RFC 4180 CSV fuzzing and non-English multi-byte character integrity.
+- **Tier 1 (Feature Coverage)**: Verifies core functional requirements for each system feature in isolation (models, evidence math, `GroupingEngine`, `ExtractionPipeline`, exporters, SSE, REST routes).
+- **Tier 2 (Boundary & Edge Cases)**: Tests empty inputs, missing fields, corrupt image bytes, rotated EXIF orientations, grayscale/color pairs, non-ASCII Unicode, and zero-byte/large payloads.
+- **Tier 3 (Pairwise Combinations)**: Cross-cutting interactions (dark theme + CSS invert filter, slow-batch throttling + SSE, multi-recipe region splits + export curation + PDF XObject dedup).
+- **Tier 4 (Real-World Scenarios)**: Full pipeline lifecycle simulations (ingestion $\rightarrow$ correlation $\rightarrow$ HITL review $\rightarrow$ inline editing $\rightarrow$ multi-format export & `.recipeboxer` archive round-trip).
+- **Tier 5 (Adversarial Hardening & Anti-Cheat)**: SQLite WAL concurrency stress, ZipSlip traversal attacks (POSIX & Windows/UNC), SSE reconnect backoff, static AST invariants, runtime audit-hook canaries, and strict SUT sandbox tests.
 
 ---
 
 ## 3. Python Backend Testing Guide (`tests/`)
 
 ### 3.1 Pytest Configuration (`pyproject.toml`)
-Pytest is configured with `asyncio_mode = "auto"` to seamlessly execute async test functions:
+Pytest is configured with `asyncio_mode = "auto"`:
 ```toml
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
 addopts = "-v --tb=short"
-filterwarnings = [
-    "ignore::DeprecationWarning",
-    "ignore::pytest.PytestCollectionWarning",
-]
 ```
 
-### 3.2 Core Fixtures (`tests/conftest.py`)
+### 3.2 Core Fixtures & Test Doubles (`tests/conftest.py`, `recipeboxer/ai/replay.py`)
 
-| Fixture Name | Type / Return | Description |
+| Fixture / Double | Type / Return | Description |
 |---|---|---|
-| `mock_gemini_client` | `MockGeminiClient` | High-fidelity offline simulator for Google Gemini 3.7 / 2.5 multimodal API calls. |
-| `synthetic_card_deck` | `List[ScannedCard]` | Provides a standard synthetic test card collection (two-sided pairs, bleed-through stains, standalones, dividers). |
-| `sample_card_corpus` | `List[ScannedCard]` | Sourced from `tests/fixtures/sample_cards/`, providing historical public domain recipe cards. |
-| `sample_card_pairs` | `List[Tuple]` | Ground-truth front/back pairs verified against `manifest.json`. |
-| `SQLiteFingerprintCache` / `test_cache` | `FingerprintCache` | Isolated, temporary SQLite WAL cache database created per test session. |
-| `session_store` | `SessionStore` | Isolated SQLite WAL relational store for session state, proposals, and recipes. |
-| `create_test_fastapi_app` | Helper Function | Factory producing an isolated FastAPI ASGI application instance with mocked background task runners. |
-| `async_client` | `httpx.AsyncClient` | ASGI test client for executing asynchronous HTTP and SSE requests. |
+| `ScriptedLLMClient` | `LLMClient` | Deterministic test double returning queued `LLMResponse` objects keyed strictly by call order or explicit test map (supports `generate()` and `generate_batch()`). |
+| `mock_gemini_client` | `MockGeminiClient` | Offline simulator for Gemini 4 (`gemini-4-hydrogen` / `gemini-4-neon`) pipeline contract tests. |
+| `synthetic_card_deck` | `List[ScannedCard]` | Standard synthetic test card collection (two-sided pairs, bleed-through stains, standalones, dividers). |
+| `sample_card_corpus` | `List[ScannedCard]` | Tier T0 training/fixture scans in `tests/fixtures/sample_cards/` (behavioral tests only—never quality claims). |
+| `test_cache` | `FingerprintCache` | Isolated temporary SQLite WAL fingerprint cache per test. |
+| `session_store` | `SessionStore` | Isolated temporary SQLite WAL relational store (`sessions`, `session_cards`, `session_proposals`, `session_recipes`, `batch_jobs`). |
+| `create_test_fastapi_app` | Helper | Factory producing an isolated FastAPI ASGI app instance for route/SSE tests. |
+| `async_client` | `httpx.AsyncClient` | ASGI test client for asynchronous HTTP and SSE endpoint testing. |
 
-> [!WARNING] Superseded by Writing Non-Cheating Tests (2026-10)
-> Production code must never import or read `manifest.json` or fixture ground truth (INV-AC1). Furthermore, tests must never assert offline pairing or extraction accuracy on `sample_card_corpus` / `sample_card_pairs`. Corpus fixtures are designated as Tier T0 (train) and may only be used for behavioral tests, not quality claims.
+### 3.3 Key Feature & Phase 2–4 Test Suites
 
-### 3.3 Authoring Python Backend Tests
+| Suite / File | Coverage Focus |
+|---|---|
+| `tests/anticheat/test_static_invariants.py` | Static AST enforcement of INV-AC1..INV-AC4 (no answer-key paths, no filename semantics, no fixture content, no `cardforge`/`evals` imports in `recipeboxer/`). |
+| `tests/anticheat/test_canaries.py` | Rename-invariance, poisoned-vault, audit-hook trip, prompt-leak, and static/runtime import-graph canaries. |
+| `tests/anticheat/test_rt3_canaries.py` | Strict SUT sandbox allowlist, deny-roots, no-literal-confidence checks, and evidence-driven confidence canaries. |
+| `tests/test_wave3_batch_api.py` | `GeminiBatchRunner`, `LLMClient.generate_batch()`, 0.5× batch pricing, SQLite `batch_jobs`, Stage 2/3/5 batching. |
+| `tests/test_phase2_cost_and_autosplit.py` | Headless `LIKELY_REJECT` skip, multi-recipe auto-split, Stage 5 `run_batch()`, `is_batch` ledger audit, thinking budgets. |
+| `tests/test_phase3_same_stock_grouping.py` | Quote normalization & ellipsis matching, `deck_idf` lexical recall, chain-aware Pass-2 rescue, extension anchor handling. |
+| `tests/test_curation_studio.py` | `evals.curation_studio` Spot-Check Reviewer, inline GT editor, Final Output Review vs GT, Eval Set Builder, CLI/URL deep-links. |
+| `tests/test_capture_wiring_and_orientation.py` | `ScannedCard.capture_meta` $\rightarrow$ `VisualFingerprint.capture` wiring (incl. cache hit/write stripping) & EXIF orientation normalization across scanner/vision/semantic modules. |
+| `tests/test_phase4_bucket_c_physical.py` | Grayscale-aware `paper_lab`, ruled-front $\rightarrow$ unruled-back neutrality, physical `show_through >= 0.12` screening recall. |
+| `tests/test_phase4_bucket_c_guards_verifier.py` | Back-note exemption from `is_nonrecipe`, OOD 1-to-1 quote-verified floor when `link_ood` is absent, explicit-`False` singleton stub $\rightarrow$ `LIKELY_REJECT`, terse back/note & bleed-through (`>= 0.10`) multimodal escalation. |
+| `tests/test_phase4_bucket_c_multipage.py` | Multi-recipe continuation chaining (`starts_with_incoming_continuation`, `node_costs` metadata) & per-transition 2+ / 3+ page spread auto-split with `_top_cont` top-strip synthesis. |
+| `tests/test_wp_ge_calibration.py` | `LinkCalibrator`, `evals/calibration_fit.py` forbidden-path guard, and `min_feature_std=0.03` low-variance feature masking. |
+| `tests/test_wp_xc_normalizer_nokey_spend.py` | Archaic unit & ditto normalization (`#` $\rightarrow$ `lb`, `1. lb.`, `tea`, `T. B. P.`, `NON_UNIT_WORDS`), no-key blocked state, spend caps. |
+| `tests/test_wp_x3_schema.py` / `test_wp_xa_extraction.py` | Schema v2 `Recipe`, `Recipe.to_scoring_dict()` normalized qty/unit, `(from directions)` stripping in `structure.py`. |
+
+### 3.4 Local `.venv` & CardForge `fonttools` Note
+
+`cardforge/` is a standalone synthetic card generator package with its own `cardforge/pyproject.toml`, which declares `fonttools>=4.40.0` for glyph cmap verification (`cardforge/tests/test_wp_ci2_glyph_fallback.py`).
+- When running `cardforge/tests/` locally, install `cardforge` into your `.venv` so `fonttools` is available:
+  ```bash
+  .venv/bin/pip install -e ./cardforge
+  .venv/bin/pytest cardforge/tests/ -v
+  ```
+- Without `fonttools`, the raster fallback still detects visible `.notdef` glyphs (tested explicitly in `test_wp_ci2_glyph_fallback.py`), but installing `-e ./cardforge` matches CI (`docs/CI.md`).
+
+### 3.5 Authoring Python Backend Tests (Schema v2 Example)
 
 ```python
 import pytest
-from recipeboxer.models.recipe import RecipeSchema
+from recipeboxer.models.recipe import IngredientLine, Recipe, RecipeSection, Step
 from recipeboxer.exporter.plan_to_eat import PlanToEatExporter
 
-@pytest.mark.asyncio
-async def test_plan_to_eat_csv_multiline_escaping():
-    """Verify that multi-line ingredients and directions are properly quoted."""
-    recipe = RecipeSchema(
+
+def test_plan_to_eat_csv_multiline_escaping():
+    """Verify RFC 4180 CRLF and double-quote escaping on Schema v2 Recipe."""
+    recipe = Recipe(
         title="Grandma's Cinnamon Rolls",
-        description="Rich dough with cinnamon-sugar swirl, \"Award Winning\"",
-        ingredients=["2 cups flour", "1 tsp yeast", "1/2 cup milk\n(lukewarm)"],
-        directions=["Step 1: Mix dough", "Step 2: Let rise", "Step 3: Bake at 375F"],
-        prep_time="30 mins",
-        cook_time="25 mins",
-        yield_servings="12 rolls",
+        description='Rich dough with cinnamon-sugar swirl, "Award Winning"',
+        sections=[
+            RecipeSection(
+                ingredients=[
+                    IngredientLine(original_text="2 cups flour", quantity="2", unit="cups", item="flour"),
+                    IngredientLine(original_text="1 tsp yeast", quantity="1", unit="tsp", item="yeast"),
+                ],
+                steps=[
+                    Step(number=1, original_text="Mix dough"),
+                    Step(number=2, original_text="Let rise and bake at 375F"),
+                ],
+            )
+        ],
         tags=["Baking", "Breakfast", "Vintage"],
     )
-    
+
     exporter = PlanToEatExporter()
     csv_out = exporter.export_to_csv_string([recipe])
-    
-    # Assert RFC 4180 invariants
+
     assert csv_out.endswith("\r\n")
     assert '""Award Winning""' in csv_out
-    assert '"1. Mix dough\r\n2. Let rise\r\n3. Bake at 375F"' in csv_out or '"1. Mix dough\n2. Let rise\n3. Bake at 375F"' in csv_out
     assert exporter.validate_csv_format(csv_out) is True
 ```
 
@@ -137,106 +141,77 @@ async def test_plan_to_eat_csv_multiline_escaping():
 
 ## 4. Frontend Vitest Testing Guide (`frontend/`)
 
-### 4.1 Vitest Configuration (`frontend/vite.config.ts`)
-Vitest is configured with `jsdom` and `@testing-library/react`:
-```typescript
-test: {
-  globals: true,
-  environment: 'jsdom',
-  setupFiles: ['./src/setupTests.ts'],
-}
-```
+Vitest runs with `jsdom` and `@testing-library/react` (`frontend/vite.config.ts`, `frontend/src/setupTests.ts` preconfiguring `@testing-library/jest-dom`, `localStorage`, `matchMedia`, and `URL.createObjectURL` mocks).
 
-### 4.2 Polyfills & Setup Mocks (`frontend/src/setupTests.ts`)
-`setupTests.ts` preconfigures:
-- `@testing-library/jest-dom` matchers (`toBeInTheDocument()`, `toHaveClass()`, etc.).
-- Mock `window.localStorage` store for theme persistence tests.
-- Mock `window.matchMedia` for system dark mode detection.
-- Mock `URL.createObjectURL` and `URL.revokeObjectURL` for file download tests.
+```bash
+# Run all 35 frontend test suites
+cd frontend && npm test -- --run
 
-### 4.3 Authoring Frontend Component Tests
+# Run specific suites
+cd frontend
+npx vitest run tests/hitl_queue.test.tsx
+npx vitest run tests/recipe_editor.test.tsx
+npx vitest run tests/export.test.tsx
+npx vitest run tests/sources.test.tsx
+npx vitest run tests/tier5_adversarial_frontend.test.tsx
 
-```typescript
-import { render, screen, fireEvent } from '@testing-library/react';
-import { describe, it, expect, vi } from 'vitest';
-import { RapidQueueCard } from '../src/components/hitl/RapidQueueCard';
-import { mockProposal } from './mocks';
-
-describe('RapidQueueCard Component', () => {
-  it('renders front and back cards with confidence score badge', () => {
-    const onApprove = vi.fn();
-    render(
-      <RapidQueueCard
-        proposal={mockProposal}
-        onApprove={onApprove}
-        onReject={vi.fn()}
-        onStandalone={vi.fn()}
-        onReverse={vi.fn()}
-      />
-    );
-
-    expect(screen.getByText(/Apple Pie/i)).toBeInTheDocument();
-    expect(screen.getByText(/85%/i)).toBeInTheDocument();
-
-    const approveButton = screen.getByRole('button', { name: /approve/i });
-    fireEvent.click(approveButton);
-    expect(onApprove).toHaveBeenCalledTimes(1);
-  });
-});
+# Verify production SPA bundle compiles into recipeboxer/api/static/
+cd frontend && npm run build
 ```
 
 ---
 
-## 5. Test Execution Commands & Regression Verification
+## 5. Test Execution & Black-Box Evaluation Commands
 
-### 5.1 Full Test Suite Execution
+### 5.1 Full Offline Test Suites
 ```bash
-# 1. Run all 1,130 Python backend tests
+# 1. Run all Python backend tests (151 test files)
 ./test.sh
 
-# 2. Run all 102 Frontend Vitest tests
-cd frontend && npm test -- --run
+# 2. Run anti-cheat static invariants & canary tests
+./test.sh tests/anticheat/ -v
 
-# 3. Combined execution string
-./test.sh && cd frontend && npm test -- --run
+# 3. Run Phase 2–4 targeted suites
+./test.sh \
+  tests/test_wave3_batch_api.py \
+  tests/test_phase2_cost_and_autosplit.py \
+  tests/test_phase3_same_stock_grouping.py \
+  tests/test_curation_studio.py \
+  tests/test_capture_wiring_and_orientation.py \
+  tests/test_phase4_bucket_c_physical.py \
+  tests/test_phase4_bucket_c_guards_verifier.py \
+  tests/test_phase4_bucket_c_multipage.py -v
+
+# 4. Run all Frontend Vitest suites (35 test files) + production build
+cd frontend && npm test -- --run && npm run build
+
+# 5. Run CardForge suites (requires `pip install -e ./cardforge` in .venv for fonttools)
+.venv/bin/pytest cardforge/tests/ -v
 ```
 
-### 5.2 Granular Pytest Target Execution
+### 5.2 Black-Box Evaluation & Eval Curation Studio Commands
+*(Live eval runs consume `GEMINI_API_KEY` quota; scoring T1–T4 requires `RB_EVAL_AGE_KEY_FILE` outside the workspace. Never run live calls without explicit approval.)*
+
 ```bash
-# Run 4-Tier E2E Integration Suite (165 tests)
-pytest tests/test_e2e_4tier_suite.py -v
+# 1. Execute black-box SUT in scrubbed sandbox (add --batch for 0.5x Batch API pricing)
+python -m evals.harness.run \
+  --tier T1 \
+  --out evals/reports/run_t1_balanced \
+  --profile balanced \
+  --batch \
+  --budget-usd 5.00
 
-# Run specific tier by pattern
-pytest -k "test_t1_" -v  # Tier 1 Feature Coverage
-pytest -k "test_t2_" -v  # Tier 2 Boundary Cases
-pytest -k "test_t3_" -v  # Tier 3 Pairwise Combinations
-pytest -k "test_t4_" -v  # Tier 4 Real-World Scenarios
+# 2. Score predictions against encrypted vault GT (aggregate feedback only on T1-T4)
+python -m evals.score \
+  --tier T1 \
+  --outputs evals/reports/run_t1_balanced \
+  --report evals/reports/report_t1_balanced \
+  --feedback aggregate \
+  --compare evals/baselines/honest_v1.json
 
-# Run Tier 5 Adversarial Hardening Suite (48 tests)
-pytest tests/test_tier5_adversarial_coverage.py -v
-
-# Run specific test modules
-pytest tests/test_heuristics.py
-pytest tests/test_plan_to_eat_csv.py
-pytest tests/test_cache.py
-pytest tests/test_fastapi_routes.py
-```
-
-### 5.3 Granular Vitest Target Execution
-```bash
-# Run specific frontend test suites
-cd frontend
-npx vitest run tests/tutorial.test.tsx
-npx vitest run tests/sources.test.tsx
-npx vitest run tests/ingestion.test.tsx
-npx vitest run tests/app_routing.test.tsx
-npx vitest run tests/hitl_queue.test.tsx
-npx vitest run tests/image_viewer.test.tsx
-npx vitest run tests/recipe_editor.test.tsx
-npx vitest run tests/export.test.tsx
-npx vitest run tests/theme.test.tsx
-npx vitest run tests/challenger_m2.test.tsx
-npx vitest run tests/tier5_adversarial_frontend.test.tsx
+# 3. Launch Eval Curation Studio (Spot-Check Reviewer, Final Output Review vs GT, Eval Set Builder)
+python -m evals.curation_studio --run phase3b_t3_batch --filter low_score --open
+python -m evals.curation_studio --tier T3 --deck d01 --mode unreviewed --open
 ```
 
 ---
@@ -245,148 +220,116 @@ npx vitest run tests/tier5_adversarial_frontend.test.tsx
 
 Before committing code or submitting a handoff report, verify:
 
-- [ ] `./test.sh` passes with **1,848 passing tests** (0 failures, 0 errors across Tiers 1–5).
-- [ ] `cd frontend && npm test -- --run` passes with **357 passing tests** across 29 test files.
-- [ ] No hardcoded bypasses or artificial mock logic were added to production source files.
-- [ ] Any newly created feature is covered by corresponding Tier 1 and Tier 2 tests.
-- [ ] All modified files conform to formatting standards.
-
-> [!WARNING] Superseded by Writing Non-Cheating Tests (2026-10)
-> Legacy test suites that assert extraction or correlation accuracy offline, rely on manifest lookups, or parse filename conventions (e.g., `front`/`back` tokens) are marked for deletion or rewriting under Phase 2 triage (WP-C8). Reviewers must verify tests against the Non-Cheating Tests Checklist in Section 7.
+- [ ] `./test.sh` passes at 100% (0 failures, 0 errors; live/vault tests skipped cleanly when keys are absent).
+- [ ] `./test.sh tests/anticheat/ -v` passes 100% (INV-AC1..INV-AC6 static invariants & canaries).
+- [ ] `cd frontend && npm test -- --run && npm run build` passes 100% with zero TypeScript/Vite errors.
+- [ ] No hardcoded bypasses, manifest reads, filename heuristics, or fabricated fallback recipes were added to `recipeboxer/`.
+- [ ] New features include corresponding offline behavioral tests (Tier 1 & Tier 2) following Section 7.
 
 ---
 
 ## 7. Writing Non-Cheating Tests
 
-Following the October 2026 evaluation audit, all tests across RecipeBoxer must strictly enforce anti-cheat invariants (INV-AC1 through INV-AC6). Ground truth is strictly segregated from production code, and tests must never synthesize answers or evaluate accuracy using offline shortcuts.
+All tests across RecipeBoxer must strictly enforce anti-cheat invariants (INV-AC1 through INV-AC6). Ground truth is segregated from production code, and tests must never synthesize answers or evaluate accuracy offline.
 
 ### 7.1 Test Execution Tiers & Assertion Boundaries
 
-The test suite is partitioned into three distinct operational tiers. Each tier has strict boundaries regarding environment prerequisites and permitted assertions:
-
 | Test Tier | Marker / Execution | Environment & Secrets | Permitted Assertions | Prohibited Assertions |
 |---|---|---|---|---|
-| **Offline** | Default (`pytest tests/`) | No API keys; offline execution; scrubbed environment | **Behavior only**: API contracts, schema validation, state transitions, exception handling, DAG path chaining, card retention, and determinism | **NEVER accuracy**: CER, WER, line-level F1, exact cluster accuracy, pairing precision, or canned recipe verification |
+| **Offline** | Default (`./test.sh` / `pytest tests/`) | No API keys; offline execution | **Behavior only**: API contracts, schema validation, state transitions, exception handling, `GroupingEngine` chaining, card retention, determinism | **NEVER accuracy**: CER, WER, line-level F1, exact cluster accuracy, pairing precision, or canned recipe verification |
 | **Live** | `@pytest.mark.live` | Requires `GEMINI_API_KEY`; adheres to spend budget & quality profile | **Live model interactions**: End-to-end inference, prompt formatting, multimodal response parsing, retry loops, and live API contracts | Unbounded spend; runs exceeding cost caps or rate limits |
-| **Score** | `evals/score.py` (CLI) | Requires `age` private key from `RB_EVAL_AGE_KEY_FILE` outside repo | **Evaluation metrics**: B-Cubed F1, ARI, CER, direction F1, order $\tau$, cost ledger verification against decrypted vault GT | Any execution inside the production runtime or PR workflow |
-
-> [!IMPORTANT]
-> **Cardinal Rule**: *Offline tests assert behavior; only live and scorer runs assert accuracy.* An offline test must verify that an algorithm correctly processes mock outputs without asserting whether the outputs match historical ground truth.
+| **Score** | `python -m evals.score` | Requires `age` private key from `RB_EVAL_AGE_KEY_FILE` outside repo | **Evaluation metrics**: B-Cubed F1, ARI, CER, direction F1, order $\tau$, `ece_all` + `confidence_coverage`, cost ledger verification | Any execution inside production runtime or untrusted PR workflow |
 
 ### 7.2 Mocking Rules & Isolation
 
-1. **Keying Mocks**:
-   - Mocks (e.g., `MockGeminiClient`) must be keyed strictly by **call order** (invocation index) or an **explicit test-supplied mapping** passed directly inside the test body.
-   - Mocks must **NEVER** be keyed by filename, file path, card label, or image content hash (SHA-256) of corpus images. Keying by filename or hash turns the mock into an illicit answer key lookup.
-2. **Manifest Isolation**:
-   - Production code (`recipeboxer/`) must **NEVER** import from `tests/fixtures/`, read `manifest.json`, access the ground-truth vault (`evals/vault/`), or parse benchmark answer keys (INV-AC1).
-   - Any runtime attempt by production modules to access manifest or vault files triggers an immediate `CHEAT_DETECTED` termination via `sys.addaudithook`.
-3. **No SUT Contamination**:
-   - Tests must never feed ground-truth attributes, pre-grouped clusters, or de-obfuscation registries to the System Under Test (SUT).
+1. **Keying Mocks**: `ScriptedLLMClient` / `MockGeminiClient` must be keyed strictly by **call order** (invocation index) or an **explicit test-supplied mapping** defined inside the test body—**NEVER** by filename, path, card label, or corpus SHA-256 hash.
+2. **Manifest Isolation**: Production code (`recipeboxer/`) must **NEVER** import `tests/`, `evals/`, or `cardforge/`, read `manifest.json`, or access `evals/vault/` (INV-AC1). Runtime attempts trigger `CHEAT_DETECTED` (exit code 86) via `sys.addaudithook`.
+3. **No SUT Contamination**: Tests must never pass ground-truth clusters, pre-grouped pairs, or decrypted GT attributes to production methods.
 
-### 7.3 Corpus Tiers (T0..T4) & Implementer Visibility
+### 7.3 Corpus Tiers (T0–T4, archived T3A) & Implementer Visibility
 
-Evaluation datasets are divided into five distinct tiers to preserve evaluation integrity and prevent adaptive overfitting:
-
-| Tier | Dataset Description | Images Visible to Implementers? | Ground Truth Visible? | Primary Purpose | Feedback Policy |
-|---|---|---|---|---|---|
-| **T0 Train** | Existing 48 synthetic fixtures + local synthetic decks | **Yes** | **Yes** | Unit tests, feature weight calibration, prompt iteration, and debugging | Full per-image diffs and diagnostics allowed (labeled "train") |
-| **T1 Dev-Eval** | Curated synthetic decks from external recipe text with opaque names | **Yes** (enables integration runs) | **No** (encrypted in vault) | Daily honest development metrics | **Aggregate and per-category breakdown only**; never per-image diffs; rate-limited ($\le 10$ runs/day) |
-| **T2 Held-Out** | Held-out recipes, seeds, homogeneous decks, and distractors | **No** (encrypted in vault) | **No** (encrypted in vault) | Gate A & Gate B qualification decisions; anti-overfitting barrier | Aggregate only; run exclusively at release gates |
-| **T3 Real-World Modern** (pending curation) | Real-world 1900s+ recipe cards/pages (public-domain archives, user photos) with human transcriptions; antique manuscript set archived as opt-in tier T3A (WP-T3A) | **Yes** (public domain archives, opaque IDs in repo) | **No** (encrypted in vault) | Real-world handwritten & print extraction; standalone distractor resilience | Aggregate only |
-| **T4 Real-User** | User-contributed physical photo collections with skew, glare, timestamps | Per user preference | **No** (encrypted in vault) | Ultimate benchmark headline metric | Aggregate only |
+| Tier | Dataset Description | Images Visible? | GT Visible? | Primary Purpose | Feedback Policy |
+|---|---|:---:|:---:|---|---|
+| **T0 Train** | 48 synthetic fixtures + local synthetic decks | **Yes** | **Yes** | Unit tests, calibration fitting (`evals/calibration_fit.py`), prompt iteration, debugging | Full per-item diffs allowed (labeled "train") |
+| **T1 Dev-Eval** | Curated synthetic decks from CardForge with opaque names | **Yes** | **No** (encrypted vault) | Routine honest development metrics | **Aggregate only**; rate-limited ($\le 10$ runs/day) |
+| **T2 Held-Out** | Held-out recipes, seeds, homogeneous decks, distractors | **No** (encrypted vault) | **No** (encrypted vault) | Release gate certification; anti-overfitting barrier | Aggregate only (Gates only) |
+| **T3 Real-World Modern** | 50 real 1900s–1990s cards/pages/distractors (37 scored post-memorization probe; 20.4% human spot-check applied via Eval Curation Studio); antique set archived as opt-in **T3A** | **Yes** (opaque IDs) | **No** (encrypted vault) | Real-world handwritten/print grouping & extraction; distractor resilience | Aggregate only |
+| **T4 Real-User** | User-contributed physical smartphone photo collections (`CAPTURING.md`, `evals/INTAKE.md`) | Per user preference | **No** (encrypted vault) | Ultimate real-world benchmark | Aggregate only |
 
 ### 7.4 T1 Feedback Policy
 
-To prevent "hill-climbing" on evaluation data (adaptive manual or automated overfitting):
-- Scoring runs on Tier T1 return **only aggregate metrics** (e.g., overall B-Cubed F1, mean CER, stage failure counts) and per-category breakdowns.
-- Individual recipe error diffs, failed image filenames, or per-card predictions are **never** disclosed in T1 scoring reports.
-- If detailed per-image failure diagnostics are required, engineers must reproduce and debug the issue on **Tier T0** datasets.
-- Scoring T1 is rate-limited in CI (e.g., $\le 10$ runs per PR per day).
+To prevent adaptive overfitting on evaluation data:
+- Scoring runs on T1–T4 return **only aggregate metrics** and per-category breakdowns; individual recipe diffs or failed filenames are never emitted by `evals.score`.
+- Debug per-image failures on **Tier T0** synthetic fixtures (or review authorized maintainer runs locally via `evals.curation_studio` using an external `age` key).
 
 ### 7.5 Good vs. Bad Test Examples
 
-#### Bad Test Example: Filename Cheats, Offline Pairing & Canned Extraction Assertions
+#### Bad Test Example (Forbidden Anti-Patterns — Violates INV-AC1, INV-AC2, INV-AC3)
 ```python
 # BAD: Violates INV-AC1, INV-AC2, and INV-AC3
-# 1. Names files with semantic role hints ("front", "back").
-# 2. Asserts correlation accuracy offline without an LLM mock.
-# 3. Asserts exact ground-truth recipe extraction offline (relying on manifest lookup cheats).
-import pytest
-from recipeboxer.models.card import ScannedCard
-from recipeboxer.correlation.optimizer import correlate_cards
-from recipeboxer.extraction.extractor import RecipeExtractor
-
+# 1. Encodes semantic role hints ("front", "back") in filenames/IDs.
+# 2. Asserts exact corpus ground-truth recipe text offline without a scripted LLM double.
 def test_apple_crisp_pairing_and_extraction_BAD():
     # CHEAT: Filename provides front/back semantic cues
-    card_front = ScannedCard(id="apple_crisp_front.jpg", path="tests/fixtures/sample_cards/apple_crisp_front.jpg")
-    card_back = ScannedCard(id="apple_crisp_back.jpg", path="tests/fixtures/sample_cards/apple_crisp_back.jpg")
-
-    # CHEAT: Relies on filename substring heuristics inside correlate_cards
-    proposals = correlate_cards([card_front, card_back])
-    assert len(proposals) == 1
-    assert proposals[0].front_id == "apple_crisp_front.jpg"
-    assert proposals[0].back_id == "apple_crisp_back.jpg"
-
-    # CHEAT: Relies on offline manifest SHA lookup table returning canned recipe text
-    extractor = RecipeExtractor()
-    recipe = extractor.extract_from_cards([card_front, card_back])
-    assert recipe.title == "Old-Fashioned Apple Crisp"  # Asserts GT accuracy offline!
+    front_id = "apple_crisp_front.jpg"
+    back_id = "apple_crisp_back.jpg"
+    # CHEAT: Asserting offline pairing or canned corpus text relies on forbidden lookups
+    assert recipe.title == "Old-Fashioned Apple Crisp"
     assert "4 cups sliced apples" in recipe.ingredients
 ```
 
-#### Good Test Example: Opaque Identifiers, Injected Mock & Algorithmic Behavior Assertion
+#### Good Test Example (Opaque IDs, `ScriptedLLMClient` & Behavioral Assertion)
 ```python
 # GOOD: Complies with INV-AC1, INV-AC2, and INV-AC3
-# 1. Uses completely opaque identifiers without semantic cues.
-# 2. Injects a mock LLM client with responses keyed strictly by call order.
-# 3. Asserts optimizer algorithmic behavior (chaining logic), NOT corpus accuracy.
+# 1. Uses opaque card IDs with zero semantic role cues.
+# 2. Injects a scripted LLM double keyed strictly by call order.
+# 3. Asserts GroupingEngine / path_cover algorithmic behavior, NOT corpus accuracy.
 import pytest
-from recipeboxer.models.card import ScannedCard
-from recipeboxer.correlation.optimizer import SequenceOptimizer
-from tests.conftest import MockGeminiClient
+from recipeboxer.correlation.engine import FileImageProvider, GroupingEngine
+from recipeboxer.correlation.semantic import SetVerifier
+from recipeboxer.models.domain import VisualFingerprint
 
-def test_optimizer_builds_chain_from_explicit_fingerprints_GOOD():
-    # Opaque IDs - no semantic cues, numbers, or roles
-    card_a = ScannedCard(id="card_01a8f9e2.jpg", path="/tmp/test_cards/card_01a8f9e2.jpg")
-    card_b = ScannedCard(id="card_09c3d4b1.jpg", path="/tmp/test_cards/card_09c3d4b1.jpg")
 
-    # Inject mock with explicit outputs keyed strictly by call order
-    mock_client = MockGeminiClient()
-    mock_client.set_ordered_responses([
-        # Call 1 (card_a): Fingerprint indicating front with continuation
-        {
-            "visible_title": "Grandma's Sugar Cookies",
-            "has_continuation_marker": True,
-            "is_back_side": False,
-            "ink_color": "blue",
-        },
-        # Call 2 (card_b): Fingerprint indicating back continuation
-        {
-            "visible_title": None,
-            "has_continuation_marker": False,
-            "is_back_side": True,
-            "ink_color": "blue",
-        },
-    ])
+@pytest.mark.asyncio
+async def test_grouping_engine_chains_verified_pair_GOOD(scripted_llm_client):
+    fp_a = VisualFingerprint(
+        card_id="c_01a8f9e2",
+        image_path="/tmp/c_01a8f9e2.jpg",
+        sha256_hash="a" * 64,
+        visible_title="Sugar Cookies",
+        has_ingredients=True,
+        has_directions=False,
+        text_cut_off_end=True,
+    )
+    fp_b = VisualFingerprint(
+        card_id="c_09c3d4b1",
+        image_path="/tmp/c_09c3d4b1.jpg",
+        sha256_hash="b" * 64,
+        looks_like_back=True,
+        has_ingredients=False,
+        has_directions=True,
+        text_cut_off_start=True,
+    )
 
-    optimizer = SequenceOptimizer(client=mock_client)
-    chains = optimizer.build_chains([card_a, card_b])
+    engine = GroupingEngine(set_verifier=SetVerifier(llm_client=scripted_llm_client))
+    result = await engine.group(
+        [fp_a, fp_b],
+        images=FileImageProvider({}),
+        llm_client=scripted_llm_client,
+    )
 
-    # Assert behavior: optimizer correctly chains front -> back based on mock outputs
-    assert len(chains) == 1
-    assert chains[0].ordered_card_ids == ["card_01a8f9e2.jpg", "card_09c3d4b1.jpg"]
-    assert chains[0].is_complete is True
+    # Assert structural contract: every input card is accounted for cleanly
+    seen = {cid for chain in result.chains for cid in chain}
+    assert seen == {"c_01a8f9e2", "c_09c3d4b1"}
 ```
 
 ### 7.6 Reviewer Anti-Cheat Checklist
 
-When reviewing any pull request introducing or modifying tests, ensure the following checklist passes:
+When reviewing any pull request introducing or modifying tests, verify:
 
-- [ ] **No Answer Keys (INV-AC1)**: Does the test or code touch `tests/fixtures/sample_cards/manifest.json`, `evals/vault/`, or reference `RB_EVAL_KEY` / `RB_EVAL_AGE_KEY_FILE`?
-- [ ] **Opaque Identifiers (INV-AC2)**: Are all card IDs and test filenames opaque? Check that no test relies on keywords (`front`, `back`, `card1`, `part2`, `deck_`, recipe names) in filenames.
-- [ ] **Behavior vs. Accuracy**: Does this offline test assert system behavior (contracts, routing, error handling, schema properties) rather than model extraction accuracy, CER, or pairing accuracy?
-- [ ] **Mock Keying**: If `MockGeminiClient` or any simulator is used, is it keyed strictly by invocation order or an explicit in-test map? Verify it does NOT key by filename, image path, or SHA-256 hash.
-- [ ] **No Harness Leaks (INV-AC5)**: Does the test avoid passing ground-truth clusters, pre-grouped card pairs, or decrypted attributes to production methods?
-- [ ] **Proper Marking**: Are tests that call real LLMs marked with `@pytest.mark.live`? Are benchmark scoring utilities placed under `evals/` and restricted to the `score` tier?
-
+- [ ] **No Answer Keys (INV-AC1)**: Does the code or test avoid reading `tests/fixtures/sample_cards/manifest.json`, `evals/vault/`, or `RB_EVAL_AGE_KEY_FILE` inside `recipeboxer/`?
+- [ ] **Opaque Identifiers (INV-AC2)**: Are all card IDs and test filenames opaque (no reliance on `front`, `back`, `card1`, `part2`, or recipe names in filenames)?
+- [ ] **Behavior vs. Accuracy**: Does every offline test assert system behavior (contracts, guards, routing, schema, error handling) rather than model extraction or pairing accuracy?
+- [ ] **Mock Keying**: Are `ScriptedLLMClient` / `MockGeminiClient` responses keyed strictly by invocation order or an explicit in-test map—never by filename, path, or SHA-256 hash?
+- [ ] **No Harness Leaks (INV-AC5)**: Does the test avoid passing ground-truth clusters, pre-grouped pairs, or decrypted attributes to production code?
+- [ ] **Proper Marking**: Are live LLM tests marked with `@pytest.mark.live`? Do scoring and curation tools remain strictly under `evals/`?

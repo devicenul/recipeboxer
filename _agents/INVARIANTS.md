@@ -15,19 +15,20 @@ All SQLite database connections (`FingerprintCache` and `SessionStore`) must run
    ```sql
    PRAGMA journal_mode = WAL;
    PRAGMA synchronous = NORMAL;
-   PRAGMA busy_timeout = 5000;
+   PRAGMA busy_timeout = 5000;   -- 30000 in FingerprintCache / RemoteAssetCache
    PRAGMA foreign_keys = ON;
    PRAGMA temp_store = MEMORY;
-   PRAGMA cache_size = -64000; -- 64MB memory page cache
+   PRAGMA cache_size = -64000;   -- 64MB memory page cache (FingerprintCache / RemoteAssetCache)
    ```
 2. **Locking Discipline**:
    - Every read and write cursor block must be executed within `with self._lock:` where `self._lock = threading.RLock()`.
    - Direct concurrent cursor access without lock acquisition is strictly forbidden.
 3. **Async Offloading**:
    - Asynchronous methods (`aget`, `aput`, `asave_session`, `alist_sessions`, `aremove_session`) must delegate synchronous database calls to thread pools via `await asyncio.to_thread(...)` to ensure the FastAPI ASGI event loop remains unblocked.
-4. **Content-Addressable Keying**:
-   - `FingerprintCache` must strictly key records by the lowercase 64-character SHA-256 hex digest of the raw image bytes.
+4. **Content-Addressable Keying & Transient Metadata Stripping**:
+   - `FingerprintCache` must strictly key records by the lowercase 64-character SHA-256 hex digest of the raw image bytes (or compound key incorporating raw SHA-256).
    - Re-scanning an identical file must result in an immediate cache hit without invoking vision models or altering existing timestamps.
+   - Per-run transient capture metadata (`VisualFingerprint.capture`, sourced from `ScannedCard.capture_meta`) must be stripped before writing to `FingerprintCache` and re-attached from the current scan's `capture_meta` on cache hits so cached fingerprints remain portable across sessions.
 
 ---
 
@@ -69,10 +70,10 @@ The Human-in-the-Loop review transition at Stage 4 must pause the background pip
    - When Stage 3 correlation completes, `RecipeBoxerAgent` must call `await session.pause_for_hitl()`.
    - `PipelineSession` clears `approval_event` and awaits:
      ```python
-     done, _ = await asyncio.wait(
+     done, pending = await asyncio.wait(
          [
-             asyncio.create_task(self._approval_event.wait()),
-             asyncio.create_task(self._cancellation_event.wait()),
+             asyncio.create_task(self.approval_event.wait()),
+             asyncio.create_task(self.cancellation_event.wait()),
          ],
          return_when=asyncio.FIRST_COMPLETED,
      )
@@ -80,16 +81,16 @@ The Human-in-the-Loop review transition at Stage 4 must pause the background pip
    - No thread locks may be held, and no CPU spinning may occur while awaiting human input.
 2. **Unblocking via Approval Submission**:
    - `POST /api/hitl/approve` validates that `session.state == PipelineState.HITL_PENDING`.
-   - Sets `session.approvals`, transitions state to `PipelineState.EXTRACTING`, calls `self._approval_event.set()`, and returns `True`.
+   - Sets `session.approvals`, transitions state to `PipelineState.EXTRACTING`, calls `self.approval_event.set()`, and returns `True`.
 3. **Unblocking via Cancellation**:
-   - `session.cancel()` sets `self._cancellation_event.set()`, cancels running tasks, transitions state to `PipelineState.CANCELLED`, and returns `False`.
+   - `session.cancel()` sets `self.cancellation_event.set()`, cancels running tasks, transitions state to `PipelineState.CANCELLED`, and returns `False`.
 4. **Input Focus Trapping (Frontend)**:
    - Global review shortcuts (`Space`, `Enter`, `S`, `B`, `X`, `M`, `Tab`, `Escape`) registered by `useKeyboard` **MUST** be suppressed whenever `document.activeElement` or `event.target` is an editable element (`INPUT`, `TEXTAREA`, `SELECT`, or `isContentEditable`).
    - Typing recipe notes, ingredient quantities, or search queries must never trigger unintended queue decisions.
 5. **Ordered Sequence Approvals ("Part 1 ... N")**:
    - Recipe card sequences are represented canonically as `CardSequenceApproval.ordered_card_ids: List[str]` (`CardPairApproval` retained as alias).
    - Cards are indexed ordinally as Part 1 (`ordered_card_ids[0]`), Part 2 (`ordered_card_ids[1]`), ..., Part N. The backend multimodal extraction pipeline transcribes card images in strict positional sequence order and merges them into a single coherent `RecipeSchema`. Single-sided cards are represented as single-element sequences (`len(ordered_card_ids) == 1`).
-   - Multi-recipe pages (`CardRegion` with distinct `region_id` / normalized `bbox`) may share a `parent_card_id` across distinct recipes, while duplicate whole-card approvals without distinct regions are rejected/deduplicated.
+   - Multi-recipe pages (`CardRegion` with distinct `region_id` / normalized `bbox`) may share a `parent_card_id` across distinct recipes, while duplicate whole-card approvals without distinct regions are rejected/deduplicated. In headless `--auto-approve` mode (`build_auto_approvals()`), `LIKELY_REJECT`/`REJECT` cards are routed to `unassigned_image_ids` rather than extracted, and multi-page spreads with multi-recipe pages split per transition (synthesizing a non-overlapping `_top_cont` `CardRegion` when a page starts with an incoming continuation above its first titled region).
 
 ---
 
@@ -124,11 +125,14 @@ The image streaming endpoint (`GET /api/cards/{card_id}/image`) must strictly gu
 1. **Path Traversal Prevention**:
    - Input `card_id` must be sanitized to strip path separators (`/`, `\`) and null bytes (`\0`).
    - Resolved filesystem paths must be verified to reside within authorized scan directories or upload storage folders.
-2. **File Extension Whitelist**:
-   - Only files with the following extensions are permitted for streaming:
+2. **File Extension Whitelist & EXIF Orientation Consistency**:
+   - Only files matching `VALID_IMAGE_EXTENSIONS` (`recipeboxer/ingestion/scanner.py`) are permitted for ingestion and streaming:
      ```python
-     ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".bmp", ".gif"}
+     VALID_IMAGE_EXTENSIONS = {
+         ".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".bmp", ".heic", ".heif", ".gif"
+     }
      ```
+   - Vision, pixel-feature, physical-pairing, and multimodal LLM image loaders must apply EXIF orientation normalization consistently (`ImageOps.exif_transpose()` in `scanner.py`, `preprocessing.py`, `pixel_features.py`, and `physical_pairing.py`; `normalize_exif_orientation_bytes()` in `fingerprint.py` and `semantic.py`) so bounding boxes, dimensions, and mirrored-stain coordinates agree on upright pixels.
 3. **HTTP Cache & MIME Headers**:
    - Responses must set the verified `media_type` (e.g. `image/jpeg`, `image/png`).
    - Responses must include `Cache-Control: public, max-age=86400` to prevent redundant network fetches during image pan and zoom operations.
@@ -211,8 +215,8 @@ The portable `.recipeboxer` project archive container (`recipeboxer/storage/arch
      - `manifest.json`: Complete serialized `RecipeBoxerArchiveManifest` storing session ID, creation timestamp, recipe card records, visual fingerprints, transcribed recipes (`RecipeSchema`), HITL review approvals, marginalia notes, and image-to-step bindings.
      - `assets/scans/<sha256>.<ext>`: Original card scan pixel buffers content-addressed by their lowercase 64-character SHA-256 digest.
 2. **ZipSlip Defense & Canonical Path Verification**:
-   - The extraction routine (`_safe_extract`) must verify that every resolved extracted target path begins with the canonical root extraction directory (`os.path.commonpath([target_dir, resolved_path]) == target_dir`).
-   - Any member path attempting directory traversal (`../`, absolute paths, drive letters) must immediately raise a `ValueError` aborting extraction.
+   - The extraction routine (`_safe_extract`) must verify that every resolved extracted target path begins with the canonical root extraction directory (`os.path.commonpath([target_dir, resolved_path]) == target_dir`) and reject traversal portably across OSes (treating backslashes as separators and rejecting `../`, absolute paths, drive letters, and UNC paths in both ZIP members and manifest `archive_path` entries).
+   - Any member path attempting directory traversal must immediately raise a `ValueError` aborting extraction.
 3. **Lossless Round-Trip Restore**:
    - Re-importing a `.recipeboxer` archive must reconstruct the exact sequence of cards, fingerprint feature descriptors, bounding boxes, recipe fields, and user notes with zero data degradation.
 4. **Idempotent Merge & Deduplication**:
@@ -227,30 +231,30 @@ These non-negotiable invariants ensure all evaluation metrics, benchmarks, and m
 ### 10.1 Invariant AC1 (INV-AC1): No Answer Key
 - **Statement**: Nothing under `recipeboxer/` may read `tests/`, `evals/`, any fixture or eval manifest, the ground-truth vault, or the scorer identity (an `age` key configured via `RB_EVAL_AGE_KEY_FILE` outside the workspace, historically referred to as `RB_EVAL_KEY`).
 - **Rationale**: October 2026 audit findings revealed hardcoded manifest SHA and filename lookups in `extractor.py:125-193,680-770`, `semantic.py:48-71,262-278`, and `router.py:35-58,337-392` that bypassed model execution.
-- **Enforced by**: `tests/anticheat/test_static_invariants.py`, canary tests in Phase 1 (import graph checks, audit-hook trip canary), and red-team review.
+- **Enforced by**: `tests/anticheat/test_static_invariants.py`, `tests/anticheat/test_canaries.py` (import graph checks, audit-hook trip canary), `tests/anticheat/test_rt3_canaries.py`, and red-team review.
 
 ### 10.2 Invariant AC2 (INV-AC2): No Filename Meaning
 - **Statement**: Filenames and card identifiers are strictly opaque keys; only their natural sort order may be used as a sequence prior. No substring, keyword matching, pattern parsing, or regex checks on names (e.g., `front`, `back`, `card\d`, category codes) are permitted in production code.
 - **Rationale**: October 2026 audit findings revealed filename heuristics in `fingerprint.py:~253-379`, `heuristics.py:512-567`, and `router.py:77-107,399-427` that synthesized card roles, rulings, ink, stains, continuation text, and pairings from filenames.
-- **Enforced by**: `tests/anticheat/test_static_invariants.py`, canary tests in Phase 1 (rename-invariance canary), and red-team review.
+- **Enforced by**: `tests/anticheat/test_static_invariants.py`, `tests/anticheat/test_canaries.py` (rename-invariance canary), and red-team review.
 
 ### 10.3 Invariant AC3 (INV-AC3): No Corpus Content
 - **Statement**: No ground-truth recipe titles, distinctive recipe text phrases, or 64-hex SHA-256 corpus image hashes may appear as literals, lookup keys, or embedded assets anywhere within production code (`recipeboxer/`).
 - **Rationale**: October 2026 audit findings uncovered canned recipes (cinnamon rolls, lemon bars, fudge, pecan in `extractor.py:773-901`) and direct SHA lookups returning pre-computed outputs without visual analysis.
-- **Enforced by**: `tests/anticheat/test_static_invariants.py` (deny-list scanner generated from decrypted ground truth), canary tests in Phase 1 (prompt-leak scan), and red-team review.
+- **Enforced by**: `tests/anticheat/test_static_invariants.py` (deny-list scanner), `tests/anticheat/test_canaries.py` and `tests/anticheat/test_rt3_canaries.py` (prompt-leak scans), and red-team review.
 
 ### 10.4 Invariant AC4 (INV-AC4): No Silent Fabrication
 - **Statement**: Any pipeline or model failure must produce an explicit, typed `StageFailure` routed directly to Human-in-the-Loop (HITL) review and session status; silent fallbacks to fabricated, placeholder, or synthetic recipes are strictly prohibited.
 - **Rationale**: October 2026 audit findings revealed silent fallbacks to fake output and canned recipe structures in all three pipeline stages when calls failed or keys were absent.
-- **Enforced by**: `tests/anticheat/test_static_invariants.py`, canary tests in Phase 1 (failure path propagation verification), and red-team review.
+- **Enforced by**: `tests/anticheat/test_static_invariants.py`, `tests/anticheat/test_rt3_canaries.py` (failure path propagation and evidence-driven confidence checks), and red-team review.
 
 ### 10.5 Invariant AC5 (INV-AC5): Black-Box Evals
 - **Statement**: System Under Test (SUT) evaluation runs must execute in a scrubbed subprocess with an active runtime audit hook; ground truth is decrypted exclusively by the external scorer (`evals/score.py`) using the `age` identity from `RB_EVAL_AGE_KEY_FILE` (outside the workspace) strictly after the SUT completes execution.
 - **Rationale**: October 2026 audit findings showed harness leaks including original SHA preservation across obfuscation (`obfuscation.py:271`), GT attributes passed to the SUT (`runner.py:467-522,718-722`), and a global de-obfuscation registry (`tests/fixtures/loader.py:195`).
-- **Enforced by**: `tests/anticheat/test_static_invariants.py`, canary tests in Phase 1 (audit-hook trip canary, poisoned vault canary), and red-team review.
+- **Enforced by**: `tests/anticheat/test_static_invariants.py`, `tests/anticheat/test_canaries.py` (audit-hook trip canary, poisoned vault canary), `tests/anticheat/test_rt3_canaries.py` (strict SUT sandbox & allowlist canaries), and red-team review.
 
 ### 10.6 Invariant AC6 (INV-AC6): LLM Required
 - **Statement**: An active LLM connection and valid API key are mandatory for recipe analysis and extraction; if no API key is provided, the pipeline enters a blocked onboarding state and executes no analysis. Local OCR may only provide complementary evidence (e.g. text cues or grounding checks), never stand in as a replacement model.
 - **Rationale**: October 2026 audit findings showed mock judges enabled by default and offline extraction paths returning full recipes without an API key, masking model dependency and cost.
-- **Enforced by**: `tests/anticheat/test_static_invariants.py`, canary tests in Phase 1 (blocked state verification on missing key), and red-team review.
+- **Enforced by**: `tests/anticheat/test_static_invariants.py`, missing-key blocked-state verification tests, and red-team review.
 

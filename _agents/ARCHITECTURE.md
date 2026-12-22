@@ -1,20 +1,21 @@
 # RecipeBoxer System Architecture & Technical Specification
 
-This document provides a comprehensive technical breakdown of the **RecipeBoxer** platform architecture, covering both the Python backend and the React 18+ TypeScript frontend Single Page Application (SPA).
+This document provides a comprehensive technical breakdown of the **RecipeBoxer** platform architecture, covering both the Python backend and the React 18+ TypeScript frontend Single Page Application (SPA). For the ML/correlation mathematical deep dive and prompt/budget specification, see also [`../docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md).
 
 ---
 
 ## 1. High-Level System Architecture
 
-RecipeBoxer is structured as a decoupled, multi-stage pipeline designed for physical card digitization, heuristic and semantic pairing, asynchronous human verification, and structured recipe extraction.
+RecipeBoxer is structured as a decoupled, multi-stage pipeline designed for physical card digitization, collection-relative sequence correlation, asynchronous human verification, and 7-stage structured recipe extraction.
 
 ```
 +-----------------------------------------------------------------------------------------------+
 |                                INGESTION SOURCES & CONNECTORS                                 |
-|   • Local Filesystem Directory Scans (.jpg, .jpeg, .png, .webp, .tiff, .bmp)                  |
-|   • Google Photos Library API (OAuth2, auto-refresh token mutex, category filters)           |
-|   • Cloud Storage & Drives (Google Drive, AWS S3 / GCS with pure-Python SigV4)               |
+|   • Local Filesystem Directory Scans (.jpg, .jpeg, .png, .webp, .tif/.tiff, .bmp, .heic/.heif)|
+|   • Google Photos Library API (OAuth2 connector; Coming Soon in UI)                           |
+|   • Google Drive Folder Connector (OAuth2 connector; Coming Soon in UI)                       |
 |   • Baseline .recipeboxer Archives (Incremental Ingestion with SHA-256 Duplicate-Skipping)   |
+|   • Capture & Transfer Workflow: CAPTURING.md (EXIF preservation + upright orientation)       |
 +-----------------------------------------------------------------------------------------------+
                                                │
                                                ▼
@@ -28,37 +29,44 @@ RecipeBoxer is structured as a decoupled, multi-stage pipeline designed for phys
 |       ┌───────────────────┬──────────────────┴────────────────────┬───────────────────┐       |
 |       ▼                   ▼                                       ▼                   ▼       |
 |  [ Stage 1 ]        [ Stage 2 ]                             [ Stage 3 ]         [ Stage 4 ]   |
-|  INGESTION & DUP-   FINGERPRINTING & UPFRONT OCR            CORRELATION        HITL BARRIER   |
-|  SKIPPING           • CV Preprocessing (Deskewing,          • CIELAB ΔE        • Async Event  |
-|  • BaseSource-        Border Cropping, CLAHE Contrast)      • EXIF-only Gap    Pause Barrier|
-|    Provider         • Ink Density (Blank Card Detection)    • ScanOrderMode    • Compare Zoom |
-|  • SHA-256 Skip     • Upfront full_transcript +             • Text-First         & Filtered   |
-|  • ScannedCard        content_category + Multi-Recipe Flag    SetVerifier        Candidate UI |
-|  • EXIF CaptureMeta • Optional Batch API (generate_batch)   • LIKELY_REJECT    • Page Split   |
-|                       (Cached in SQLite FingerprintCache)     & Path Cover       (CardRegion) |
+|  INGESTION & DUP-   FINGERPRINTING & UPFRONT OCR            CORRELATION         HITL BARRIER  |
+|  SKIPPING           • EXIF Orientation Normalization        (GroupingEngine)    • Async Event |
+|  • BaseSource-        (exif_transpose + bytes norm)         • DeckBackground +    Pause Barrier|
+|    Provider         • CV Preprocessing & Pixel Features       Deck-IDF Weight   • Compare Zoom |
+|  • SHA-256 Skip     • Ink Density (Blank Card Detection)    • Grayscale LAB &     & Filtered  |
+|  • ScannedCard      • Upfront full_transcript +               Ruled/Unruled       Candidate UI|
+|  • EXIF capture_meta  content_category + Multi-Recipe Flag    Neutrality        • Page Split  |
+|    -> fp.capture    • Optional Batch API (generate_batch)   • Show-Through &      (CardRegion)|
+|                       (SQLite FingerprintCache; transient     Lexical Recall    • Headless    |
+|                        capture stripped on cache write)     • SetVerifier         auto_approve|
+|                                                               (Text-First +       LIKELY_REJ  |
+|                                                               Multimodal Esc.)    + 2+/3+     |
+|                                                             • Guards, OOD Floor   Spread Split|
+|                                                             • path_cover + Rescue             |
 |                                                                                       │       |
 |       ┌───────────────────────────────────────────────────────────────────────────────┘       |
 |       ▼                                                                                       |
 |  [ Stage 5 ]                                                [ Stage 6 ]                       |
-|  RECIPE EXTRACTION                                          CURATION & EXPORTERS (9 Formats)  |
-|  • Antigravity Skills (Cursive, Clippings)                  • Export Curation (5 Presets,     |
-|  • Calibrated Thinking Budgets + Clean Transcript Reuse       Drag-and-Drop Reordering)       |
-|  • Batch Mode (`run_batch`: Transcribe/Struct/Consistency)  • Section Dividers & Styled TOCs  |
-|  • RecipeSchema (Ingredients, Steps, Times, Yield, Tags)    • Plan To Eat CSV / Schema.org    |
-|  • Headless `auto_approve` Skip Reject & Page Auto-Split    • Google Docs, DOCX, PDF, MD, etc.|
+|  7-STAGE EXTRACTION (ExtractionPipeline)                    CURATION & EXPORTERS (9 Formats)  |
+|  • Prepare -> Transcribe -> Structure -> Repair ->          • Export Curation (5 Presets,     |
+|    Ground -> Normalize -> Consistency                         Drag-and-Drop Reordering)       |
+|  • Clean Upfront Transcript Reuse (ocr_confidence >= 0.80)  • Section Dividers & Styled TOCs  |
+|  • Batch Mode (run_batch: Transcribe/Struct/Consistency)    • Plan To Eat CSV / Schema.org    |
+|  • (from directions) strip; archaic units & ditto chains    • DOCX, PDF (XObject dedup), MD,  |
+|  • Schema v2 Recipe (RecipeSchema alias) & to_scoring_dict    Cooklang, Paprika, JSON, GDocs  |
 |                                                                                               |
 |  +─────────────────────────────────────────────────────────────────────────────────────────+  |
 |  |             Persistence Layer (SQLite WAL Mode + RLock + .recipeboxer Archives)         |  |
 |  |  • FingerprintCache & RemoteAssetCache: sha256_hash -> cached assets & fingerprints     |  |
-|  |  • SessionStore: sessions, session_cards, session_proposals, session_recipes            |  |
-|  |  • Archive Engine: .recipeboxer ZIP (manifest.json + content-addressed scans/ + notes) |  |
+|  |  • SessionStore: sessions, session_cards, session_proposals, session_recipes, batch_jobs|  |
+|  |  • Archive Engine: .recipeboxer ZIP (manifest.json + content-addressed scans/ + notes)  |  |
 |  +─────────────────────────────────────────────────────────────────────────────────────────+  |
 |  |                     FastAPI ASGI Layer & Server-Sent Events (SSE)                       |  |
 |  |  • REST Endpoints: /api/pipeline/*, /api/hitl/*, /api/recipes/*, /api/export/*,         |  |
-|  |                    /api/sources/*, /api/project/* (export/import/merge)                 |  |
-|  |  • SSE Stream: /api/events (Real-time telemetry, state transitions, keep-alives)        |  |
+|  |                    /api/sources/*, /api/project/*, /api/settings/*                      |  |
+|  |  • SSE Stream: /api/events (Real-time telemetry, spend, state transitions, keep-alives) |  |
 |  |  • Static Asset Host: /assets -> recipeboxer/api/static/assets                          |  |
-|  |  • SPA Catch-All: /{full_path} -> recipeboxer/api/static/index.html (with /api 404 guard)|
+|  |  • SPA Catch-All: /{full_path} -> recipeboxer/api/static/index.html (with /api 404 guard)|  |
 |  +─────────────────────────────────────────────────────────────────────────────────────────+  |
 +-----------------------------------------------------------------------------------------------+
                                                │
@@ -70,10 +78,11 @@ RecipeBoxer is structured as a decoupled, multi-stage pipeline designed for phys
 |                                                                                               |
 |  • Interactive Onboarding Tutorial: 6-step spotlight walkthrough, keyboard nav, persistent tour|
 |  • Custom Hooks: useSSE, useKeyboard, useImageViewer, useRecipeForm, useTheme               |
-|  • Ingestion & Source Switcher: Local Dropzone, Baseline Project Selector, Photos/Drive Tabs  |
+|  • Ingestion & Source Switcher: Local Dropzone, Baseline Project Selector, Batch Mode Toggle|
 |  • Interactive Image Viewer: Pan, Zoom (0.25x-5x), 90° Stepped Rotation, CSS Filters          |
-|  • Rapid HITL Workspace: Side-by-side comparison, Hotkeys, Candidate Drawer, Multi-Card Tray  |
-|  • Split-Screen Recipe Review: Side-by-side card inspection and editable structured form      |
+|  • Rapid HITL Workspace: Side-by-side comparison, Hotkeys, Candidate Drawer, Multi-Card Tray, |
+|    CandidateCompareModal, MultiRecipeSplitModal, LIKELY_REJECT triage                         |
+|  • Split-Screen Recipe Review: Side-by-side card inspection, legibility badges & live form    |
 |  • Multi-Format Export Dialog: Curation Toolbar (Drag & drop reordering, presets), 9 formats, |
 |    Save Project As (.recipeboxer), and Merge into Existing Project                            |
 +-----------------------------------------------------------------------------------------------+
@@ -83,19 +92,19 @@ RecipeBoxer is structured as a decoupled, multi-stage pipeline designed for phys
 
 ## 2. Python Backend Architecture
 
-### 2.1 Google Antigravity SDK Orchestration Layer
+### 2.1 Google Antigravity SDK Orchestration & LLM Client Layer
 
-The execution runtime is managed by the Google Antigravity Agent pattern in `recipeboxer/agent/`:
-
-- **`RecipeBoxerAgent` (`orchestrator.py`)**:
-  - The central coordinator managing asynchronous session tasks (`run_in_background(session)` $\rightarrow$ `asyncio.Task`).
-  - Manages dependency injection of vision extractors, semantic verifiers, pairing optimizers, storage stores, and exporters.
-  - Implements the sequential 6-stage execution state machine with lifecycle error recovery.
-- **`PipelineSession` (`session.py`)**:
-  - Encapsulates mutable runtime state for an individual digitization run: session configuration, discovered cards, visual fingerprints, correlation proposals, human approvals, extracted recipes, token telemetry, and progress metrics.
+- **`RecipeBoxerAgent` (`recipeboxer/agent/orchestrator.py`)**:
+  - Central coordinator managing asynchronous session tasks (`run_in_background(session)` $\rightarrow$ `asyncio.Task`).
+  - Coordinates `IngestionRunner`, `GeminiVisualExtractor`, `GroupingEngine`, `ExtractionPipeline`, `SessionStore`, and exporters across the 6-stage lifecycle.
+  - Provides `build_auto_approvals()` for headless `--auto-approve` runs (skipping `LIKELY_REJECT`/`REJECT` cards and auto-splitting multi-recipe pages across 2+ and 3+ page spreads).
+- **`PipelineSession` & `SessionManager` (`recipeboxer/agent/session.py`)**:
+  - Encapsulates mutable runtime state (cards, fingerprints, correlation proposals, approvals, extracted recipes, `StageFailure` records, token telemetry, and progress metrics).
   - Controls pipeline pausing and resumption through cooperative `asyncio.Event` primitives (`approval_event` and `cancellation_event`).
-- **`SessionManager` (`session.py`)**:
-  - Maintains in-memory active session instances and orchestrates SQLite rehydration (`create_session`, `get_session`, `list_sessions`, `remove_session`).
+- **`LLMClient` & Batch Execution (`recipeboxer/ai/client.py`, `recipeboxer/ai/batch.py`, `recipeboxer/ai/cost.py`)**:
+  - Production defaults (`recipeboxer/config.py`): `gemini-4-hydrogen` (Flash tier), `gemini-4-neon` (Pro tier / `JUDGE` / `best`), `gemini-3.5-flash-lite` (`economy` lightweight stages), `gemini-3.6-flash` (self-consistency secondary read), `gemini-embedding-2` (embeddings).
+  - `LLMClient.generate_batch()` routes Stage 2 (`FINGERPRINT`), Stage 3 (`SET_VERIFY`), and Stage 5 (`TRANSCRIBE`, `STRUCTURE`, flagged `CONSISTENCY`) calls through `GeminiBatchRunner` (`--batch`) for a **0.5× API discount** (tracked per call via `is_batch` in `ledger.json` and SQLite `batch_jobs`), falling back to bounded realtime concurrency when batch mode is disabled or on partial item errors.
+  - Enforces pre-call `BudgetGuard` ceilings and typed `StageFailure` reporting (INV-AC4, INV-AC6).
 
 ---
 
@@ -107,243 +116,140 @@ The execution runtime is managed by the Google Antigravity Agent pattern in `rec
                                                              (User Approval)
 ```
 
-#### Stage 1: Ingestion (`PipelineState.INGESTING`)
+#### Stage 1: Ingestion & EXIF Orientation (`PipelineState.INGESTING`)
 - Discovers card images via `BaseSourceProvider` (`recipeboxer/sources/`):
-  - Local filesystem directory scans or multipart uploads (`LocalSourceProvider`).
-  - Remote Google Photos albums with category filters (`GooglePhotosSourceProvider`).
-  - Cloud storage buckets / drives (`GoogleDriveSourceProvider`, `S3GCSSourceProvider`).
-- Streams remote assets into local content-addressable cache (`RemoteAssetCache`) with SHA-256 validation.
-- Instantiates immutable `ScannedCard` domain dataclasses.
+  - `LocalSourceProvider` (`local`) — local filesystem directory scans or multipart uploads.
+  - `GooglePhotosProvider` (`google_photos`) and `GoogleDriveProvider` (`google_drive`) — registered modular connectors (marked *Coming Soon* in the UI; S3/GCS was removed).
+- Streams remote assets into `RemoteAssetCache` with SHA-256 validation; skips duplicates against baseline `.recipeboxer` archives.
+- `scanner.py::validate_and_load_card()` verifies images with PIL, applies `ImageOps.exif_transpose()` so `ScannedCard` width/height always reflect upright orientation, extracts EXIF `CaptureMeta` (`capture.py`), and instantiates immutable `ScannedCard` records with `capture_meta` (`.capture` alias) and `natural_sort_index`.
 
 #### Stage 2: Deterministic CV Preprocessing & Visual Fingerprinting (`PipelineState.FINGERPRINTING`)
-- **Computer Vision Preprocessing Engine** (`recipeboxer/vision/preprocessing.py`):
-  - **Auto-Deskewing (`deskew_card_image`)**: Coarse-to-fine projection profile analysis detecting and correcting rotation skew within $\pm 1^\circ$ tolerance. Canvas is expanded with mode-aware fill to prevent text clipping.
-  - **Card Border Auto-Cropping (`crop_card_borders`)**: Isolates card contour boundaries and removes dark scanner bed margins.
-  - **Adaptive Contrast Enhancement (`enhance_card_readability`, `apply_clahe`)**: Tile-based CLAHE and white-balance normalization for faint pencil and yellowed cards.
-  - **Substrate Colorimetric Clustering (`extract_paper_color_palette`)**: K-Means clustering in CIE $L^*a^*b^*$ space for paper and ink color centroids.
-- **Document Modality Classifier & Dynamic Routing** (`recipeboxer/vision/router.py`):
-  - Classifies card modality with 95.7% benchmark accuracy (`HANDWRITTEN_CURSIVE`, `HANDWRITTEN_PRINT`, `TYPEWRITTEN`, `PRINTED_CLIPPING_OR_LABEL`, `MIXED_MEDIA`).
-  - Routes cards to specialized prompt branches and tailored preprocessing pipelines.
-- **Visual Fingerprinting**:
-  - Checks `FingerprintCache` by SHA-256 digest. If present, returns cached fingerprint immediately with zero API cost.
-  - If missing, extracts paper color, ruling, ink medium, physical stains, boundary text, and card role.
+- **Consistent EXIF Orientation Normalization**:
+  - `ImageOps.exif_transpose()` is applied across `scanner.py`, `preprocessing.py`, `pixel_features.py`, and `physical_pairing.py`.
+  - `normalize_exif_orientation_bytes()` (`preprocessing.py`) normalizes raw image bytes before multimodal LLM calls in `fingerprint.py` and `semantic.py` so model-predicted `CardRegion` bounding boxes align with upright pixel coordinates.
+- **CV Preprocessing & Pixel Features** (`preprocessing.py`, `pixel_features.py`):
+  - Deskewing (`deskew_card_image`), border auto-cropping (`crop_card_borders`), CLAHE contrast enhancement, CIE $L^*a^*b^*$ paper/ink clustering, and deterministic `ink_density` blank-card detection.
+- **Visual Fingerprinting & Upfront OCR** (`fingerprint.py`, `prompts/fingerprint_v2.md`):
+  - Checks `FingerprintCache` by SHA-256 key; on cache hits, re-attaches the current scan's `ScannedCard.capture_meta` onto `VisualFingerprint.capture` (`fingerprint.py`, `runner.py`, `orchestrator.py`).
+  - On cache writes, strips transient per-run `capture` (`fp.model_copy(update={"capture": None})`) so cached fingerprints stay portable across runs.
+  - Extracts layout, script, visible title(s), boundary lines, `full_transcript`, `ocr_confidence`, `content_category`, `contains_multiple_recipes`, and `proposed_regions` via realtime or `LLMClient.generate_batch()`.
 
-#### Stage 3: Open-Ended N-Part Sequence Correlation (`PipelineState.CORRELATING`)
-- **Stage 1 Heuristic Screening** (`vision/heuristics.py`): Evaluates pairwise directed transition compatibility using physical substrate distance metrics ($\Delta E$ color, paper ruling, scan proximity decay, horizontally mirrored stain bleed-through).
-- **Stage 2 Semantic Continuity Verification** (`correlation/semantic.py`): Candidate card transitions are evaluated with `GeminiSemanticVerifier` for multimodal syntactic flow, recipe identity, and culinary logic.
-- **Global Sequence Chaining** (`correlation/optimizer.py`): `PairingOptimizer` constructs a directed transition graph and finds maximal directed path chains subject to DAG constraints. This automatically proposes single-card ($N=1$), two-part ($N=2$), and multi-card ($N \ge 3$) recipe sequences without artificial front/back partitioning. Unpaired cards remain standalone single-part sequences.
+#### Stage 3: Collection-Relative N-Part Sequence Correlation (`PipelineState.CORRELATING`)
+Executed through the single canonical path `GroupingEngine.group()` (`recipeboxer/correlation/engine.py`):
+- **Collection Background & Deck-IDF** (`background.py`): Fits `DeckBackground` empirical distributions across random pairs in the deck so identical stationery yields $\text{log\_lr} \approx 0.0$, and computes `deck_idf` token weights to prioritize rare shared ingredients over deck-wide staples.
+- **Physical Evidence & Screening Recall** (`evidence.py`, `ranking.py`):
+  - Grayscale-aware `paper_lab`: `is_grayscale_image_bytes()` switches to luminance-only $|L_a - L_b|$ when exactly one face is grayscale.
+  - Ruled-front $\rightarrow$ unruled-back neutrality: `_compute_ruling_match()` returns `None` (neutral) rather than penalizing standard index cards ruled on only one side.
+  - All-pairs text prefilter (`pre`) + `rank` model with adaptive $k \in [3, 12]$ ($p \ge 0.02$), EXIF-only `capture_gap` / `ScanOrderMode` neighbor retention, top lexical/continuation recall, and physical `show_through >= 0.12` pool/candidate recall.
+- **Two-Tier `SetVerifier` with Multimodal Escalation** (`semantic.py`, `set_verify_v1.md`, `set_verify_v2.md`):
+  - Text-first verification runs on clean upfront `full_transcript`s; automatically escalates to multimodal images (with `normalize_exif_orientation_bytes()` and `full_transcript` context) for low-OCR faces, terse backs/notes (`len(full_transcript) < 60` or lacking both ingredients and directions), or measurable ink bleed-through (`show_through >= 0.10`).
+  - Strips neutral `"Anchor:"` / `"Candidate N:"` label prefixes, validates ellipsis-joined verbatim quotes, supports extension anchors (`set_verify_v2.md`), and passes prior-face `chain_context` for multi-card tails.
+- **Guards, OOD Floor & Triage** (`guards.py`, `engine.py`):
+  - Back-of-card / `continuation_or_note` faces are exempted from `is_nonrecipe()` so terse backs can link to their front cards.
+  - When $\ge 20\%$ of cards are OOD, strict mode activates; if `link_ood` is absent, 1-to-1 quote-verified `SetVerifier` edges receive a conservative probability floor.
+  - Unlinked singleton stubs with explicit `has_ingredients is False` and `has_directions is False` are flagged `LIKELY_REJECT`.
+- **Multi-Recipe Continuation Chaining, `path_cover` & Pass-2 Rescue** (`content.py`, `linkmodel.py`, `optimizer.py`, `engine.py`):
+  - `starts_with_incoming_continuation(fp)` and `node_costs` continuation metadata (`text_cut_off_start`, `contains_multiple_recipes`, `title_at_top`) allow incoming continuations to chain onto multi-recipe pages whose new title starts below the top margin.
+  - Fitted `link`/`single`/`multi` logistic models (`calibration_default.json`) feed Hungarian `path_cover()` optimization, followed by chain-aware Pass-2 orphan rescue matching unclaimed fragments to tentative Pass-1 chains.
 
-#### Stage 4: Human-in-the-Loop Barrier (`PipelineState.HITL_PENDING`)
-- The pipeline transitions to `HITL_PENDING` and calls `await session.pause_for_hitl()`.
-- The background task pauses at an `asyncio.Event` barrier without holding locks or consuming CPU cycles.
-- Telemetry broadcasts `hitl_ready` over Server-Sent Events.
-- Operators review pairings in the React SPA (with the 6-step interactive onboarding tutorial guiding first-time users). Submitting approvals via `POST /api/hitl/approve` unblocks `approval_event` and resumes execution. In headless `--auto-approve` runs, `build_auto_approvals()` automatically routes `LIKELY_REJECT`/`REJECT` cards to `unassigned_image_ids` and materializes validated `proposed_regions` / `visible_titles` for multi-recipe pages (`contains_multiple_recipes`) with `target_recipe_label` focus.
+#### Stage 4: Human-in-the-Loop Barrier & Headless Auto-Split (`PipelineState.HITL_PENDING`)
+- Pipeline transitions to `HITL_PENDING` and pauses via `await session.pause_for_hitl()` (`asyncio.Event` barrier, no locks held).
+- Broadcasts `hitl_ready` over SSE. Operators verify chains, inspect `CandidateCompareModal`, split multi-recipe pages via `MultiRecipeSplitModal`, or triage `LIKELY_REJECT` cards. Submitting `POST /api/hitl/approve` sets `approval_event` and resumes execution.
+- **Headless `--auto-approve` (`orchestrator.py::build_auto_approvals()`)**:
+  - Routes `LIKELY_REJECT`/`REJECT` proposals to `unassigned_image_ids` instead of Stage 5 extraction.
+  - Decomposes 2+ and 3+ page spreads per transition at every multi-recipe page, synthesizing a non-overlapping top-strip continuation region (`<card_id>_top_cont`) when a multi-recipe page starts mid-recipe above its first titled `CardRegion` (`ymin >= 0.08`), and emits separate scoped approvals for remaining unconsumed regions with `target_recipe_label`.
 
-#### Stage 5: Structured Recipe Extraction & Antigravity Skills (`PipelineState.EXTRACTING`)
-- Iterates over approved card pairings, auto-split `CardRegion` crops, and standalone cards (or executes `ExtractionPipeline.run_batch()` for `TRANSCRIBE`, `STRUCTURE`, and flagged `CONSISTENCY` with partial-error realtime fallback when `--batch` is enabled).
-- Reuses clean upfront `full_transcript`s from Stage 2 (`ocr_confidence >= 0.80` without `[illegible]` markers) when eligible to avoid redundant transcription calls.
-- **Antigravity Domain Skills** (`recipeboxer/agent/skills/`):
-  - `vintage-handwriting-ocr`: Paleography prompts and normalization for archaic culinary units ("oleo", "saleratus", "butter size of an egg", "gills", "pecks", "drams") and fractions (`1/8`, `1/4`, `1/2`, `3/4`).
-  - `print-clipping-extractor`: Multi-column newsprint reading order parsing and promotional noise filtering (`filter_advertisement_noise`).
-- **Calibrated Per-Stage Thinking Budgets** (`recipeboxer/config.py` `PROFILE_PARAMS`, `LOW_BUDGET = 0`):
-  - Allocates per-stage thinking budgets across `economy`/`balanced`/`best` (e.g. `0` for `STRUCTURE`/`GROUNDING` in `balanced`, adaptive `-1` for `TRANSCRIBE`, up to `2048` in `best`).
-- `GeminiRecipeExtractor` / `ExtractionPipeline` transcribes multimodal card images into structured `RecipeSchema`.
+#### Stage 5: 7-Stage Structured Recipe Extraction (`PipelineState.EXTRACTING`)
+Executed by `ExtractionPipeline` (`recipeboxer/extraction/pipeline.py`, supporting both `run()` and `run_batch()`):
+1. **Prepare (`image_prep.py`)**: Crops `CardRegion` bboxes, normalizes orientation/skew, applies CLAHE on damaged scans, resizes to profile cap (`1280` / `1600` / `2000` px).
+2. **Transcribe (`transcribe.py`)**: Reuses clean Stage 2 `full_transcript` (`ocr_confidence >= 0.80`, no `[illegible]` markers) when eligible; otherwise runs modality-routed prompts (`transcribe_*_v1.md`) in realtime or batch.
+3. **Structure (`structure.py`)**: Produces Schema v2 `Recipe` (`RecipeSchema` alias) via `structure_v1.md`; `_postprocess_recipe()` strips leaked `(from directions...)` suffixes from `original_text` / `item` and nullifies fabricated quantity strings.
+4. **Repair (`repair.py`)**: Up to 2 schema-validation repair rounds (`repair_v1.md`) plus `generate_with_empty_retry` for transient empty responses.
+5. **Ground (`grounding.py`)**: Fuzzy CER alignment ($\le 0.25$) against verbatim transcripts; flags unsupported lines with `GROUNDING_UNSUPPORTED`.
+6. **Normalize (`normalize.py` + Antigravity skills `vintage_handwriting_ocr`, `print_clipping_extractor`)**: Writes exclusively to `normalized_*` fields (never altering `original_text`), normalizing Unicode fractions, `#` $\rightarrow$ `lb`, `1. lb.` / `<qty>-<unit>`, `tea` $\rightarrow$ `tsp`, `T. B. P.` $\rightarrow$ `tbsp`, ditto `"` chains, `NON_UNIT_WORDS` sanitization, leading `pinch`/`dash` preservation, and advertisement noise. `Recipe.to_scoring_dict()` surfaces normalized quantities and units.
+7. **Consistency (`consistency.py`)**: Independent secondary read on `best` or flagged extractions (batchable via `run_batch()`).
 
 #### Stage 6: Multi-Format Archival Export (`PipelineState.EXPORTING` $\rightarrow$ `PipelineState.COMPLETED`)
-- Serializes extracted recipes to configured formats via `recipeboxer/exporter/`:
-  1. **Plan To Eat RFC 4180 CSV** (`plan_to_eat.py` — Primary / Default)
-  2. **Schema.org Recipe JSON-LD** (`json_ld.py`)
-  3. **Google Docs Archival Exporter** (`google_docs.py` — with page breaks and embedded card scans)
-  4. **Offline OpenXML DOCX** (`docx_export.py` — heirloom cookbook with photos)
-  5. **Printable PDF Cookbook** (`pdf_export.py` — print-ready layout with running headers/footers)
-  6. **Obsidian / Markdown** (`markdown_export.py` — YAML frontmatter and image embeds)
-  7. **Cooklang** (`cooklang.py` — `.cook` plain-text markup)
-  8. **Paprika Recipe Manager** (`paprika.py` — `.paprikarecipes` gzip archive with photos)
-  9. **Raw JSON**
-- Finalizes token telemetry, updates `SessionStore`, and transitions state to `COMPLETED`.
+Serializes Schema v2 `Recipe` objects via `recipeboxer/exporter/` (with curation presets in `curation.py` and region cropping / PDF XObject deduplication in `image_utils.py`):
+1. **Plan To Eat RFC 4180 CSV** (`plan_to_eat.py`)
+2. **Schema.org Recipe JSON-LD** (`json_ld.py`)
+3. **Google Docs Archival Exporter** (`google_docs.py` — Coming Soon in UI)
+4. **Offline OpenXML DOCX** (`docx_export.py`)
+5. **Printable PDF Cookbook** (`pdf_export.py`)
+6. **Obsidian / Markdown** (`markdown_export.py` — `source_regions` + shared wikilinks)
+7. **Cooklang** (`cooklang.py`)
+8. **Paprika Recipe Manager** (`paprika.py`)
+9. **Raw JSON** (`json_export.py`)
 
 ---
 
 ### 2.3 Dual SQLite WAL Persistence Architecture
-
-RecipeBoxer uses two distinct SQLite databases configured with Write-Ahead Logging (WAL) for thread safety, high read concurrency, and resilience:
 
 ```
                           STORAGE LAYER
                                 │
          ┌──────────────────────┴──────────────────────┐
          ▼                                             ▼
-  FingerprintCache                              SessionStore
+  FingerprintCache & RemoteAssetCache           SessionStore
   (Content-Addressable Cache)                   (Relational State Engine)
   • Key: sha256_hash (TEXT PK)                  • sessions
   • Stores: VisualFingerprint JSON              • session_cards
-  • Thread-safe RLock + WAL                     • session_proposals
-  • Zero LLM cost on duplicate scans            • session_recipes
+    (transient capture stripped on write)       • session_proposals
+  • Thread-safe RLock + WAL (busy 30000ms)      • session_recipes
+  • Zero LLM cost on duplicate scans            • batch_jobs (Batch API tracking)
 ```
 
 #### Connection PRAGMA Configuration
-Both storage engines execute the following initialization commands:
+Both storage engines execute WAL + locking PRAGMAs (`cache.py` uses `busy_timeout = 30000` and `cache_size = -64000`; `session_store.py` uses `busy_timeout = 5000`):
 ```sql
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
-PRAGMA busy_timeout = 5000;
+PRAGMA busy_timeout = 5000;   -- 30000 in FingerprintCache / RemoteAssetCache
 PRAGMA foreign_keys = ON;
 PRAGMA temp_store = MEMORY;
-PRAGMA cache_size = -64000; -- 64MB memory page cache
 ```
 
-#### Schema Definitions
-
-##### 1. `FingerprintCache` (`recipeboxer/storage/cache.py`)
-```sql
-CREATE TABLE IF NOT EXISTS fingerprints (
-    sha256_hash TEXT PRIMARY KEY,
-    card_id TEXT NOT NULL,
-    image_path TEXT NOT NULL,
-    role TEXT NOT NULL,
-    json_data TEXT NOT NULL,
-    extracted_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_fp_card_id ON fingerprints(card_id);
-CREATE INDEX IF NOT EXISTS idx_fp_image_path ON fingerprints(image_path);
-CREATE INDEX IF NOT EXISTS idx_fp_role ON fingerprints(role);
-CREATE INDEX IF NOT EXISTS idx_fp_extracted_at ON fingerprints(extracted_at);
-```
-
-##### 2. `SessionStore` (`recipeboxer/storage/session_store.py`)
-```sql
-CREATE TABLE IF NOT EXISTS sessions (
-    session_id TEXT PRIMARY KEY,
-    state TEXT NOT NULL,
-    mode TEXT,
-    folder_path TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    config_json TEXT,
-    metrics_json TEXT,
-    token_usage_json TEXT,
-    error_message TEXT,
-    csv_output_path TEXT,
-    card_count INTEGER DEFAULT 0,
-    recipe_count INTEGER DEFAULT 0
-);
-
-CREATE TABLE IF NOT EXISTS session_cards (
-    session_id TEXT NOT NULL,
-    card_id TEXT NOT NULL,
-    image_path TEXT NOT NULL,
-    sha256_hash TEXT,
-    role TEXT,
-    json_data TEXT,
-    PRIMARY KEY (session_id, card_id)
-);
-
-CREATE TABLE IF NOT EXISTS session_proposals (
-    session_id TEXT NOT NULL,
-    proposal_id TEXT NOT NULL,
-    ordered_card_ids TEXT NOT NULL,
-    json_data TEXT,
-    PRIMARY KEY (session_id, proposal_id)
-);
-
-CREATE TABLE IF NOT EXISTS session_recipes (
-    session_id TEXT NOT NULL,
-    recipe_id TEXT NOT NULL,
-    json_data TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY (session_id, recipe_id)
-);
-```
+#### Core Tables
+- **`FingerprintCache` (`recipeboxer/storage/cache.py`)**: `fingerprints(sha256_hash PK, card_id, image_path, role, json_data, extracted_at)`, `schema_meta`, plus `RemoteAssetCache` (`remote_assets`).
+- **`SessionStore` (`recipeboxer/storage/session_store.py`)**: `sessions`, `session_cards`, `session_proposals(session_id, proposal_id, ordered_card_ids, json_data)`, `session_recipes`, and `batch_jobs(job_name PK, session_id, stage, model, state, request_ids_json, ...)` for crash-safe Gemini Batch API resumption.
 
 ---
 
-### 2.4 Two-Stage Hybrid Correlation Engine & Mathematical Formulas
+### 2.4 Correlation & Global Optimization Summary
 
-The correlation engine evaluates card pairs through a two-stage hybrid process:
+RecipeBoxer's correlation architecture (`recipeboxer/correlation/`) is designed for **homogeneous recipe collections** (dozens or hundreds of cards on identical index-card stock in the same handwriting):
 
-#### Stage 1: Physical Heuristic Scoring Formulas (`vision/heuristics.py`)
-
-1. **CIELAB Color Delta-E ($S_{\text{color}}$)**:
-   RGB values are converted to CIE XYZ (D65 standard observer) and transformed into CIE $L^*a^*b^*$ coordinates. Euclidean color distance is computed as:
-   $$\Delta E = \sqrt{(L_1 - L_2)^2 + (a_1 - a_2)^2 + (b_1 - b_2)^2}$$
-   $$S_{\text{color}} = \max\left(0.0, 1.0 - \frac{\Delta E}{50.0}\right)$$
-
-2. **Scan Proximity Exponential Decay ($S_{\text{prox}}$)**:
-   Accounts for physical scanner sequence proximity:
-   $$S_{\text{prox}} = \exp(-0.5 \cdot |\text{idx}_1 - \text{idx}_2|)$$
-
-3. **Horizontally Mirrored Stain Bleed-Through ($S_{\text{stain}}$)**:
-   Physical kitchen stains (grease, coffee, oil) bleed through from the front card to the horizontally mirrored position on the back:
-   - `TOP_LEFT` $\leftrightarrow$ `TOP_RIGHT`
-   - `BOTTOM_LEFT` $\leftrightarrow$ `BOTTOM_RIGHT`
-   - `EDGE_LEFT` $\leftrightarrow$ `EDGE_RIGHT`
-   - `CENTER` $\leftrightarrow$ `CENTER`
-   - `EDGE_TOP` $\leftrightarrow$ `EDGE_TOP`, `EDGE_BOTTOM` $\leftrightarrow$ `EDGE_BOTTOM`
-   - Matching mirrored stains yield $S_{\text{stain}} = 1.00$. Both cards pristine yields $0.60$. Stained/clean mismatch yields $0.30$. Uncorrelated stains yield $0.10$.
-
-4. **Paper Ruling Match ($S_{\text{ruling}}$)**:
-   Evaluates ruling pattern alignment and line spacing delta:
-   $$\Delta_{\text{spacing}} \le 4\text{px} \implies 1.00; \quad \le 10\text{px} \implies 0.85; \quad > 10\text{px} \implies 0.70$$
-
-5. **Ink Compatibility ($S_{\text{ink}}$)**:
-   $$S_{\text{ink}} = 0.60 \cdot S_{\text{type}} + 0.40 \cdot S_{\text{color}}$$
-
-6. **Role Compatibility Gating ($S_{\text{role}}$)**:
-   - `(FRONT_ONLY, BACK_ONLY)` $\implies 1.00$
-   - `(FRONT_ONLY, UNKNOWN)` or `(UNKNOWN, BACK_ONLY)` $\implies 0.80$
-   - `(UNKNOWN, UNKNOWN)` $\implies 0.50$
-   - Any pairing involving `STANDALONE` or incompatible roles (`FRONT_ONLY` + `FRONT_ONLY`, `BACK_ONLY` + `BACK_ONLY`, or reverse ordering `BACK_ONLY` + `FRONT_ONLY`) evaluates to $0.00$ and is immediately pruned.
-
-7. **Stage 1 Composite Heuristic Score ($S_{\text{heur}}$)**:
-   $$S_{\text{heur}} = 0.25 S_{\text{role}} + 0.25 S_{\text{prox}} + 0.15 S_{\text{color}} + 0.15 S_{\text{ruling}} + 0.10 S_{\text{ink}} + 0.05 S_{\text{stain}} + 0.05 S_{\text{style}}$$
-
-#### Stage 2: Multimodal Semantic Verification & Composite Confidence
-Screened pairs ($S_{\text{heur}} \ge 0.50$) undergo semantic analysis via `GeminiSemanticVerifier` ($S_{\text{sem}}$). The overall pair confidence is calculated as:
-$$\text{Transition Score}(u \to v) = 0.30 \cdot S_{\text{heur}}(u \to v) + 0.70 \cdot S_{\text{sem}}(u \to v)$$
-
-`PairingOptimizer` constructs a directed transition graph with cycle prevention and executes a maximal DAG path chaining algorithm, aggregating non-conflicting directed transitions into coherent ordered sequences ("Part 1 ... Part N") with confidence $\ge 0.50$. Standalone cards are preserved as single-part sequences.
+- **Collection-Relative Likelihood Ratios (`background.py`, `evidence.py`)**: Rather than static global weights, `DeckBackground.fit()` estimates empirical null distributions over random pairs in the current deck so shared stationery yields $\text{log\_lr} \approx 0.0$ while rare physical matches (distinct paper stock, mirrored stains, `show_through`, `mirrored_wear`, `outline_match` in `vision/physical_pairing.py`) receive strong positive log-likelihood ratios. `vision/heuristics.py` supplies supporting CIELAB color conversions (`rgb_to_lab`, `hex_to_lab`).
+- **Content Continuity & Deck-IDF (`content.py`, `evidence.py`)**: Combines `deck_idf`-weighted ingredient cross-references (`content_xref`), dangling-sentence syntax continuity, sequential step numbering, `completeness_prior()`, and `starts_with_incoming_continuation()` for multi-recipe pages.
+- **Screening, Verification & Calibration (`ranking.py`, `semantic.py`, `guards.py`, `linkmodel.py`)**:
+  - `pre` & `rank` logistic models + lexical/`show_through >= 0.12` recall prune pairs to $O(N \cdot k)$ ($k \in [3, 12]$).
+  - `SetVerifier` verifies primary (`set_verify_v1.md`) and extension (`set_verify_v2.md`) anchor sets with verbatim quote checking and multimodal escalation.
+  - Domain support guards, conservative link gates (`GATE_CAP = 0.02`), and fitted `link`/`single`/`multi`/`recipe` models (`calibration_default.json`) produce calibrated edge and proposal probabilities.
+- **Global Path Cover (`optimizer.py::path_cover`)**: Solves minimum-cost path cover via Hungarian matching on $-\log(p_{\text{link}})$ with completeness priors and `node_costs` continuation metadata, yielding ordered $N$-part sequences ("Part 1 ... Part N").
 
 ---
 
 ### 2.5 FastAPI REST Endpoints & Server-Sent Events (SSE) Protocol
 
-#### REST API Route Inventory
+#### REST API Route Inventory (`recipeboxer/api/routes.py`, `recipeboxer/api/settings_routes.py`)
 
-| Method | Path | Purpose | Behavior |
-|---|---|---|---|
-| `POST` | `/api/pipeline/start` | Launch Pipeline | Accepts `PipelineStartRequest`, initializes session in SQLite, launches async `run_pipeline` task. |
-| `POST` | `/api/cards/upload` | Multipart Upload | Uploads image files, decodes with PIL, persists cards into SQLite. |
-| `GET` | `/api/status` | Get Status | Returns real-time `PipelineStatus` with progress counters and token metrics. |
-| `GET` | `/api/events` | SSE Stream | Broadcasts real-time events (`state_change`, `progress`, `hitl_ready`, `recipe_extracted`, `completed`, `failed`). |
-| `GET` | `/api/cards/{id}/image`| Stream Image | Streams card image with traversal protection, MIME detection, and 24h cache headers. |
-| `GET` | `/api/sessions` | List Sessions | Lists all historical and active sessions ordered by date. |
-| `GET` | `/api/sessions/{id}` | Session Detail | Returns full session details (cards, proposals, recipes, telemetry). |
-| `DELETE`| `/api/sessions/{id}` | Delete Session | Cancels active background tasks and purges database records. |
-| `POST` | `/api/sessions/{id}/resume`| Resume Session | Rehydrates historical session from SQLite into active memory. |
-| `GET` | `/api/hitl/pending` | HITL Proposals | Returns pending proposals and unassigned cards for active review. |
-| `GET` | `/api/hitl/candidates` | Candidate Drawer | Returns ranked alternative cards with visual feature distance breakdowns. |
-| `POST` | `/api/hitl/approve` | Submit Approvals | Submits approved pairings, unblocks `approval_event`, resumes extraction. |
-| `GET` | `/api/recipes` | List Recipes | Returns list of extracted `RecipeSchema` objects. |
-| `PUT` | `/api/recipes/{id}` | Update Recipe | Modifies structured recipe fields (ingredients, steps, metadata) in SQLite. |
-| `GET` | `/api/export/csv` | Download CSV | Downloads Plan To Eat RFC 4180 CSV attachment. |
-| `GET` | `/api/export/json-ld`| Download JSON-LD | Downloads Schema.org Recipe JSON-LD structured data. |
-| `GET` | `/api/export/json` | Download JSON | Downloads standard RecipeSchema JSON array. |
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/api/pipeline/start` | Initialize session in SQLite and launch background pipeline task (`--batch` / profile / source options). |
+| `POST` | `/api/cards/upload` | Multipart image upload, PIL/EXIF validation, and SQLite persistence. |
+| `GET` | `/api/status` | Real-time `PipelineStatus` with progress counters, failures, and token/cost telemetry. |
+| `GET` | `/api/events` | SSE stream (`state_change`, `progress`, `spend`, `hitl_ready`, `recipe_extracted`, `completed`, `failed`, `cancelled`, `: ping`). |
+| `GET` | `/api/cards/{id}/image` | Traversal-safe card image streaming (`VALID_IMAGE_EXTENSIONS`, `Cache-Control: public, max-age=86400`). |
+| `GET` / `DELETE` / `POST` | `/api/sessions`, `/api/sessions/{id}`, `/api/sessions/{id}/resume` | Session listing, inspection, deletion, and SQLite rehydration. |
+| `GET` / `POST` | `/api/hitl/pending`, `/api/hitl/candidates`, `/api/hitl/approve` | Pending proposals, ranked candidate drawer with feature evidence, and approval submission unblocking Stage 4. |
+| `GET` / `PUT` / `DELETE` | `/api/recipes`, `/api/recipes/{id}` | Recipe retrieval, live Schema v2 editing, and deletion. |
+| `GET` / `POST` | `/api/export/{csv,json-ld,json,docx,pdf,markdown,cooklang,paprika,google-docs}` | Multi-format recipe exports with optional curation payload. |
+| `GET` / `POST` | `/api/project/*` | `.recipeboxer` archive export, import, and SHA-256 deduplicated merge. |
+| `GET` / `PUT` / `POST` / `DELETE` | `/api/settings`, `/api/settings/api-key`, `/api/settings/estimate`, `/api/settings/privacy-notice` | Quality profiles, model overrides, spend caps, API key validation, pre-run cost estimates, and privacy guidance. |
 
-#### SSE Event Stream Protocol (`/api/events`)
-- Media Type: `text/event-stream`
-- Connection Parameter: `?session_id=<session_id>`
-- Events:
-  - `event: state_change` — Fired on pipeline state transitions (triggers auto-tab navigation in UI).
-  - `event: progress` — Fired on step completion with percentage and stage counters.
-  - `event: hitl_ready` — Fired when Stage 3 correlation completes and proposals are ready.
-  - `event: recipe_extracted` — Incremental streaming of individual extracted recipes.
-  - `event: completed` / `event: failed` / `event: cancelled` — Terminal pipeline events.
-  - `: ping\n\n` — Keepalive comments sent every 7.5 seconds (15 ticks) to maintain HTTP proxy connections.
-
-#### Ingestion Concurrency Modes
-- **`IngestionMode.PARALLEL`**: Executes card fingerprinting concurrently using an `asyncio.Semaphore(max_concurrency)` (configurable 1–50, default 5).
-- **`IngestionMode.SLOW_BATCH`**: Chunks cards into discrete batches (`slow_batch_size`), pausing for `slow_batch_interval_seconds` between batches via `asyncio.wait_for(cancel_token.wait_cancelled(), timeout=interval)`. **Invariant**: Never sleeps after the final chunk.
+#### Ingestion Concurrency Modes (`recipeboxer/ingestion/runner.py`)
+- **`IngestionMode.PARALLEL`**: Bounded concurrency via `asyncio.Semaphore(max_concurrency)` ($1 \le \text{concurrency} \le 50$, default 5).
+- **`IngestionMode.SLOW_BATCH`**: Processes fixed-size chunks with interruptible inter-chunk sleeps (`asyncio.wait_for(cancel_token.wait_cancelled(), timeout=interval)`). **Invariant**: Never sleeps after the final chunk.
 
 ---
 
@@ -364,17 +270,18 @@ frontend/src/
 │   ├── useRecipeForm.ts        # Form validation, dirty tracking, and step/ingredient mutations
 │   └── useTheme.ts             # Theme context consumer hook
 ├── pages/
-│   ├── IngestionPage.tsx       # Directory launcher, drag-and-drop dropzone, throttle controls
+│   ├── IngestionPage.tsx       # Directory launcher, drag-and-drop dropzone, batch/throttle controls
 │   ├── HitlReviewPage.tsx      # Rapid HITL review workspace wrapper
 │   ├── RecipeReviewPage.tsx    # Split-screen card viewer and editable recipe form
-│   └── ExportPage.tsx          # Multi-format export dialog with monospace previews
+│   └── ExportPage.tsx          # Multi-format export dialog with curation toolbar & previews
 ├── components/
 │   ├── layout/                 # Header, Navigation tabs, telemetry StatusBar
-│   ├── ingestion/              # SessionLauncher, Dropzone, ConfigPanel, ProgressDashboard
+│   ├── ingestion/              # SessionLauncher, SourceSelector, Dropzone, ConfigPanel, ProgressDashboard
 │   ├── hitl/                   # HitlWorkspace, RapidQueueCard, CandidateDrawer, CandidateCompareModal, MultiCardGrouping, MultiRecipeSplitModal
 │   ├── viewer/                 # CardViewerCanvas, VisualToolbar, FilterControls
-│   ├── recipe/                 # RecipeEditorView, RecipeForm, Dynamic List Inputs, TagManager
-│   ├── export/                 # ExportDialog, CsvPreview, JsonLdPreview, RawJsonPreview
+│   ├── recipe/                 # RecipeEditorView, RecipeForm, Legibility indicators, TagManager
+│   ├── export/                 # ExportDialog, CurationToolbar, CsvPreview, JsonLdPreview, RawJsonPreview
+│   ├── tutorial/               # 6-step TutorialOverlay & tutorialSteps
 │   └── common/                 # Button, Badge, HotkeyBadge, Modal, Slider, ThemeToggle
 └── utils/
     ├── api.ts                  # Fetch API wrapper for all REST endpoints
@@ -383,121 +290,32 @@ frontend/src/
     └── formatters.ts           # Time (ISO 8601), score, and date formatting helpers
 ```
 
----
-
 ### 3.1 Vite Build & Static Asset Mounting Contract
+Vite compiles directly into the gitignored `recipeboxer/api/static/` directory (built on demand by `setup.*`/`build.*`, or `cd frontend && npm run build`). FastAPI mounts `/assets` to `recipeboxer/api/static/assets/`, serves `index.html` for SPA routes, returns `FALLBACK_SPA_HTML` if unbuilt, and strictly guards `/api` and `/api/*` with a JSON `404 Not Found`.
 
-The Vite build system compiles frontend assets on demand into the gitignored `recipeboxer/api/static/` directory (built automatically by `./setup.sh` / `setup.ps1` / `setup.bat` when missing, and always rebuilt by `./build.sh` / `build.ps1`):
-
-```
-frontend/dist/ (Not used)
-       │
-       ▼ (Configured in frontend/vite.config.ts)
-recipeboxer/api/static/
-├── index.html                  # Production SPA entry point
-└── assets/                     # Compiled JS, CSS, and font bundles
-    ├── index-*.js
-    └── index-*.css
-```
-
-- **FastAPI Static Mount** (`recipeboxer/api/app.py`):
-  - Mounts `/assets` directly to `recipeboxer/api/static/assets/`.
-  - `GET /` serves `index.html` (or `FALLBACK_SPA_HTML` if unbuilt).
-  - `GET /{full_path:path}` catches all client-side routes (`/ingest`, `/correlate`, `/recipes`, `/export`) and returns `index.html` for client-side HTML5 routing.
-  - **Security Guard**: Any path matching `api` or starting with `api/` is strictly rejected with a `404 Not Found` JSON error.
+### 3.2 Custom Hooks & Key Workspaces
+- **`useSSE`**: Connects to `/api/events?session_id=<id>`, auto-navigates on `HITL_PENDING`, reconnects with exponential backoff (`1000ms` $\rightarrow$ `10000ms`).
+- **`useKeyboard`**: Global HITL shortcuts (`Space`/`Enter`, `S`, `B`, `X`, `M`/`Tab`, `Escape`) with mandatory input focus trapping (`INPUT`, `TEXTAREA`, `SELECT`, `isContentEditable`).
+- **`useImageViewer`**: Pan, zoom ($0.25\times$–$5.0\times$), stepped $90^\circ$ rotation, brightness/contrast/invert CSS filters, and dual-card linked zoom.
+- **`useRecipeForm`** & **`useTheme`**: Dirty-tracked Schema v2 recipe editing with legibility badges (`UNCERTAIN`, `ILLEGIBLE`, `MODEL_DISAGREEMENT`, `GROUNDING_UNSUPPORTED`) and light/dark/system theme persistence.
 
 ---
 
-### 3.2 Custom Hooks Architecture
+## 4. Black-Box Evaluation & Curation Harness (`evals/`)
 
-1. **`useSSE(sessionId, options)` (`frontend/src/hooks/useSSE.ts`)**:
-   - Establishes an `EventSource` connection to `/api/events?session_id=<id>`.
-   - Dispatches incoming SSE events to React callbacks.
-   - Automatically navigates the active tab when `state_change` transitions to `HITL_PENDING`.
-   - Implements exponential backoff auto-reconnection (`Math.min(delay * 1.5, 10000)` starting at 1000ms).
+Evaluation tooling lives strictly outside `recipeboxer/` in top-level `evals/` (enforced by INV-AC1 and `tests/anticheat/test_static_invariants.py`; see [`../docs/EVALS.md`](../docs/EVALS.md)):
 
-2. **`useKeyboard(shortcuts, enabled)` (`frontend/src/hooks/useKeyboard.ts`)**:
-   - Registers global keyboard listeners on `window` for rapid HITL review:
-     - `Space` / `Enter` $\implies$ Approve pair
-     - `S` $\implies$ Mark front card as standalone
-     - `B` $\implies$ Reverse card order (swap front/back)
-     - `X` $\implies$ Reject / discard pairing
-     - `M` / `Tab` $\implies$ Open Candidate Drawer
-     - `Escape` $\implies$ Close drawer or blur focus
-   - **Input Focus Trapping**: Automatically suppresses all shortcut triggers when the user is focused inside an editable element (`INPUT`, `TEXTAREA`, `SELECT`, or `isContentEditable`).
-
-3. **`useImageViewer(options)` (`frontend/src/hooks/useImageViewer.ts`)**:
-   - Manages interactive canvas transformations:
-     - Pan offset: $(x, y)$ coordinates updated via pointer drag.
-     - Zoom scale: $0.25\times$ to $5.0\times$ via wheel scroll and toolbar buttons.
-     - Rotation: Stepped $90^\circ$ increments ($0^\circ, 90^\circ, 180^\circ, 270^\circ$).
-     - CSS Filters: Brightness ($0\text{--}200\%$), Contrast ($0\text{--}300\%$), Invert ($0\text{ or }100\%$).
-     - Dual-Card Linked Zoom: Synchronizes pan and zoom coordinates across paired front/back viewports when link mode is enabled.
-
-4. **`useRecipeForm(initialRecipe, onSave)` (`frontend/src/hooks/useRecipeForm.ts`)**:
-   - Form state management with dirty state tracking.
-   - Reordering, inserting, and deleting dynamic ingredient rows and numbered directions.
-   - Tag chip management with instant deduplication.
-
-5. **`useTheme()` (`frontend/src/hooks/useTheme.ts`)**:
-   - Provides theme context (`light`, `dark`, `system`).
-   - Syncs DOM root class (`class="dark"`) and `data-theme` attribute.
-   - Persists user preferences to `localStorage` and listens to OS `prefers-color-scheme` media queries.
+- **Black-Box Subprocess Runner (`evals/harness/run.py`, `sut_boot.py`)**: Copies deck images under randomized opaque 12-hex filenames into an isolated temp directory, scrubs environment variables and `HOME`/`TMPDIR`/`XDG_*` into a private SUT sandbox, installs a runtime `sys.addaudithook` (exiting code 86 on `CHEAT_DETECTED`), and runs `recipeboxer analyze --auto-approve` (optionally with `--batch`).
+- **Standalone Scorer & Encrypted Vault (`evals/score.py`, `evals/vault.py`)**: Decrypts `age`-encrypted T1–T4 ground truth strictly post-run using an external identity (`RB_EVAL_AGE_KEY_FILE`), computes grouping metrics (B-Cubed F1, ARI, Kendall $\tau$, false merge/split, distractor rejection), extraction metrics (matched-only and e2e CER/F1, qty/unit exact), and honest calibration (`ece_all` + `confidence_coverage`).
+- **Eval Curation Studio (`python -m evals.curation_studio`)**: Local web app with **Spot-Check Reviewer** (inline Structured GT editor), **Final Output Review vs GT**, **Eval Set Builder**, and CLI/URL deep-links (`--tab`, `--run`, `--tier`, `--deck`, `--mode`, `--filter`, `--item`, `--session`, `--open`).
+- **Calibration Fitter (`evals/calibration_fit.py`)**: Fits `calibration_default.json` on synthetic / T0 data only (strictly forbidding T1–T4 and `evals/vault/`), with a `min_feature_std=0.03` guard in `fit_recipe_model_with_cv()` to zero out near-constant columns during CV fitting.
+- **Standalone Synthetic Generator (`cardforge/`)**: Separate package for procedural card generation (declares `fonttools>=4.40.0`).
 
 ---
 
-### 3.3 Key Frontend Workspaces
+## 5. System Summary
 
-1. **Ingestion Page (`IngestionPage.tsx`)**:
-   - `SourceSelector`: Tabbed switcher for **Local Files / Uploads**, **Google Photos** (with `AlbumPickerModal`), and **Cloud Drive**.
-   - Concurrency and throttle configuration sliders (parallel workers, slow-batch size/interval, model selection).
-   - Real-time progress dashboard with active stage indicators and elapsed time telemetry.
-   - Historical session table with one-click session resumption and deletion.
-
-2. **Rapid HITL Review Workspace (`HitlWorkspace.tsx`)**:
-   - Dual-card side-by-side comparison with visual confidence score badges ($\ge 80\%$ green, $\ge 50\%$ amber, $< 50\%$ red).
-   - Candidate Drawer: Slide-out panel presenting alternative ranked cards with visual feature distance score breakdowns.
-   - Multi-Card Grouping: Interactive tray for constructing 3+ card multi-part recipe groups with drag-and-drop reordering.
-
-3. **Recipe Review & Editor (`RecipeReviewPage.tsx`)**:
-   - Split-screen workspace: Left panel features the pan/zoom/filter card viewer; right panel hosts the live editable recipe form.
-   - Real-time PUT synchronization to `/api/recipes/{id}`.
-
-4. **Multi-Format Export Dialog (`ExportDialog.tsx`, `ExportPage.tsx`)**:
-   - Monospace preview tabs and live binary blob downloads for all **9 export formats**:
-     1. Plan To Eat RFC 4180 CSV (Primary)
-     2. Schema.org Recipe JSON-LD
-     3. Google Docs Archival with embedded card scans
-     4. Offline OpenXML DOCX Family Cookbook
-     5. Printable PDF Cookbook
-     6. Obsidian / Markdown (`.md` with YAML frontmatter)
-     7. Cooklang (`.cook` markup)
-     8. Paprika Recipe Manager (`.paprikarecipes` gzip archive)
-     9. Raw JSON
-
-5. **Interactive Guided UI Tutorial (`frontend/src/components/tutorial/`)**:
-   - `TutorialOverlay.tsx` and `tutorialSteps.ts` providing 6 interactive walkthrough steps with spotlight highlight rings, keyboard navigation (`Escape`, Arrow keys), and header restart controls.
-
----
-
-## 4. Evaluation & Quality Assurance Harness (`recipeboxer/evals/`)
-
-RecipeBoxer includes a comprehensive evaluation and continuous regression harness:
-
-- **Quantitative Metric Suite** (`evals/metrics.py`):
-  - **Pairing F1 Score**: Evaluates proposal accuracy and multi-card clustering against ground truth.
-  - **Levenshtein CER & WER**: Character and Word Error Rates across full recipe text, ingredients, fractions, and directions.
-  - **Schema Conformity & Completeness**: Strict validator for Plan To Eat RFC 4180 rules and ISO 8601 durations.
-- **LLM-as-a-Judge Rubric** (`evals/judge.py`):
-  - Independent Gemini evaluation rubric assessing 4 qualitative dimensions (Semantic Fidelity, Preservation of Marginalia, Cross-Consistency, Step Ordering Logic) with offline mock mode.
-- **Benchmark Runner CLI** (`evals/run_benchmarks.py`, `evals/runner.py`):
-  - Benchmarks extraction and correlation against the 48-card historical corpus (`tests/fixtures/sample_cards/manifest.json`).
-
-## 5. Summary of System Statistics & Testing Verification
- 
-- **Full-Stack Test Coverage**: **2,986 tests passing** *(at Phase 2 release baseline)*
-  - **2,578 backend Pytest tests passing** (8 conditional live/vault skips) across unit, boundary, integration, E2E, anti-cheat, and adversarial stress suites.
-  - **408 frontend Vitest component and workflow tests** across 35 test files.
-- **Supported Export Formats**: 9 Formats (Plan To Eat CSV, Schema.org JSON-LD, Google Docs, DOCX, PDF, Obsidian MD, Cooklang, Paprika, Raw JSON).
-- **Supported Source Providers**: 4 Providers (Local Directory/Uploads, Google Photos API, Google Drive, S3/GCS Object Storage).
-- **Embedded Static Bundle**: Compiled directly into `recipeboxer/api/static/` for zero-dependency standalone execution.
+- **Test Suite Layout**: **151 backend pytest test files** under `tests/` (including `tests/anticheat/`, `tests/e2e/`, and Phase 2–4 suites), **35 frontend Vitest test files** under `frontend/tests/`, and **5 CardForge test files** under `cardforge/tests/`.
+- **Supported Export Formats**: 9 formats (Plan To Eat CSV, Schema.org JSON-LD, Google Docs [Coming Soon in UI], DOCX, PDF, Obsidian Markdown, Cooklang, Paprika, Raw JSON) plus `.recipeboxer` project archives.
+- **Registered Source Providers**: 3 providers (`local`, `google_photos` [Coming Soon in UI], `google_drive` [Coming Soon in UI]).
+- **Embedded Static Bundle**: Compiled on demand into `recipeboxer/api/static/` for zero-dependency standalone execution.
