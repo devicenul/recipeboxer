@@ -11,6 +11,10 @@ You don't need studio gear or a paid scanning app—in fact, your phone's regula
 - [iPhone](#iphone)
 - [Flatbed & Sheetfed Scanners](#flatbed--sheetfed-scanners)
 - [Getting Photos onto Your Computer Without Losing Timestamps](#getting-photos-onto-your-computer-without-losing-timestamps)
+  - [macOS](#macos)
+  - [Windows](#windows)
+  - [Linux](#linux)
+  - [What to Avoid](#what-to-avoid)
 - [For Power Users: Checking EXIF Tags & Converting HEIC](#for-power-users-checking-exif-tags--converting-heic)
 
 ---
@@ -79,14 +83,10 @@ When any phone is held dead flat facing straight down, its gravity sensor sits i
 2. Tilt it slightly (~10°) for a moment until the camera icons settle into that orientation.
 3. Lower it smoothly flat—without twisting—until the Framing Hints crosshairs line up, then shoot.
 
-### Moving Photos from Pixel to Mac or Windows
-- **Windows PC (USB or Quick Share):** Set your Pixel's USB mode to **File Transfer**, plug in, and copy straight out of `DCIM/Camera/` in File Explorer. Wirelessly, **Quick Share by Google** for Windows also transfers full originals over local Wi-Fi.
-- **OpenMTP (Mac, USB, free):** Google discontinued its old Android File Transfer app for macOS, so OpenMTP is the easiest wired replacement. Set USB mode to **File Transfer**, plug into your Mac, and copy straight out of `DCIM/Camera/`. Fast and leaves original files and timestamps untouched.
-- **macOS Image Capture (Mac, USB, built-in):** Set your Pixel's USB mode to **PTP / Photo Transfer** and import directly into a local folder—no extra software needed.
-- **`adb pull -a /sdcard/DCIM/Camera/` (USB, power users):** Great for large batches if you already have Android Platform Tools installed; keeps every byte and file date intact.
-- **LocalSend (Mac/Windows, Wi-Fi, free):** Install LocalSend on both your Pixel and computer. Open LocalSend on your Pixel and pick photos directly from `DCIM/Camera/`—do **not** send them through Android's Share sheet, which can scrub metadata.
-- **Syncthing-Fork (Mac/Windows, Wi-Fi, hands-free):** Automatically mirrors a phone folder to your computer over local Wi-Fi. Use **Syncthing-Fork** (available via F-Droid or GitHub; the original official Syncthing Android app was retired).
-- **Quick Share → macOS AirDrop (Mac, Wi-Fi):** Pixel 9, 10, and 11 can send directly to a Mac with no Mac app required—just set AirDrop on your Mac to *"Everyone for 10 minutes."* Direct transfers keep core camera EXIF dates, though macOS file creation dates may update to the transfer time; for large boxes where you want completely untouched files, USB or LocalSend is still the cleanest bet.
+### Moving Photos off Your Pixel
+- **USB (fastest for whole boxes):** Plug in, tap the USB notification, and switch to **File Transfer** to copy straight out of `DCIM/Camera/` on Windows, Linux, or macOS (via OpenMTP)—or pick **PTP / Photo Transfer** to import with macOS Image Capture.
+- **Wireless Quick Share:** Pixel 9, 10, and 11 send full originals over local Wi-Fi straight to Windows (*Quick Share by Google*) and directly to **macOS AirDrop** (set Mac AirDrop to *"Everyone for 10 minutes"*). Avoid *"Share as link"* (cloud upload); for huge boxes where you want completely untouched file dates, USB or LocalSend is still cleanest.
+- **Step-by-step directions for your computer:** Jump to [macOS](#macos), [Windows](#windows), or [Linux](#linux) below.
 
 ---
 
@@ -128,11 +128,10 @@ Open the Camera app and tap the **Settings** gear (in One UI 7 and newer, tap th
 
 Use the same gentle [tilt-before-flattening trick](#the-top-down-orientation-trick) from the Pixel section so overhead shots don't randomly rotate.
 
-### Moving Photos from Samsung Galaxy to Mac or Windows
-- **Windows PC (USB or Quick Share):** Plug in via USB, switch the phone to **File Transfer**, and copy straight out of `DCIM/Camera/` in File Explorer. Wirelessly, native **Quick Share** works right out of the box (Samsung Quick Share from the Microsoft Store on Galaxy Books, or **Quick Share by Google** on any Windows 10/11 PC).
-- **Mac (USB — OpenMTP or `adb pull -a`):** Install **OpenMTP** (free), switch USB mode to **File Transfer**, and copy directly from `DCIM/Camera/` to keep original files and timestamps intact. Power users can also run `adb pull -a /sdcard/DCIM/Camera/`.
-- **Mac or Windows (Wi-Fi — LocalSend):** Install **LocalSend** on both devices, open LocalSend on your Galaxy phone, and pick photos directly from `DCIM/Camera/`—skip the Android Share sheet.
-- **Quick Share → macOS AirDrop (S24 / S25 / S26 on One UI 8.5+):** Native Quick Share ↔ AirDrop launched on the Galaxy S26 and rolled out via One UI 8.5 updates to the S25 and S24 (`Settings > Connected devices > Quick Share > Share with Apple devices`, with Mac AirDrop set to *"Everyone for 10 minutes"*). Avoid "Share as link" (cloud upload); direct transfers preserve core EXIF capture dates, though macOS file creation timestamps may update to the transfer time. For large boxes or older Galaxy models, **OpenMTP** or **LocalSend** is still the cleanest choice.
+### Moving Photos off Your Galaxy
+- **USB (fastest for whole boxes):** Plug in, switch the phone's USB mode to **File Transfer**, and copy straight out of `DCIM/Camera/`.
+- **Wireless Quick Share:** Native **Quick Share** sends originals directly to Windows (use Samsung's **Quick Share** app from the Microsoft Store on Galaxy Books, or **Quick Share by Google** on other Windows 10/11 PCs). On **Galaxy S24 / S25 / S26 running One UI 8.5+**, you can also turn on `Settings > Connected devices > Quick Share > Share with Apple devices` to send directly to **macOS AirDrop** (set Mac AirDrop to *"Everyone for 10 minutes"*). Avoid *"Share as link"* (cloud upload).
+- **Step-by-step directions for your computer:** Jump to [macOS](#macos), [Windows](#windows), or [Linux](#linux) below.
 
 ---
 
@@ -150,9 +149,10 @@ The same ground rules apply across OnePlus, Motorola, and other modern Android p
   - *Motorola & others:* Enable **Assistive grid** and **Leveler** in Camera Settings.
 - **Use `2x` zoom for index cards, `1x` for full pages,** and avoid `0.5x` ultrawide or low-res dedicated Macro lenses. Use the same gentle [tilt-before-flattening trick](#the-top-down-orientation-trick) so overhead shots don't randomly rotate.
 
-### Transferring to Windows or Mac
-- **Windows PC:** Plug in via USB, switch the phone to **File Transfer**, and copy straight out of `DCIM/Camera/` in File Explorer (or use **Quick Share by Google** over Wi-Fi).
-- **Mac:** Use **OpenMTP** (USB), **LocalSend** (Wi-Fi—open LocalSend and pick files from `DCIM/Camera/` directly, never from the Android Share sheet), or `adb pull -a`.
+### Moving Photos off Other Android Phones
+- **USB:** Plug in, switch USB mode to **File Transfer**, and copy straight out of `DCIM/Camera/`.
+- **Wireless:** Use **Quick Share** (on Windows) or **LocalSend** (on any computer—open LocalSend and pick files straight from `DCIM/Camera/`, never via Android's Share sheet).
+- **Step-by-step directions for your computer:** Jump to [macOS](#macos), [Windows](#windows), or [Linux](#linux) below.
 
 ---
 
@@ -170,14 +170,15 @@ iPhones take crisp recipe card photos right out of the box, with **one critical 
 5. **Save your preferences:** Go to **Settings > Camera > Preserve Settings** and turn on **Live Photo**, **Macro Control**, **Creative Controls**, and **Exposure Adjustment** so your iPhone remembers these choices next time you open the camera.
 6. **Lens & zoom:** On 48 MP iPhones (iPhone 14 Pro, 15, 16, and newer), use **`2x`** for index cards and **`1x`** for full cookbook pages; skip `0.5x` ultrawide. Use the slight tilt-before-flattening trick so overhead shots stay upright.
 
-### Moving iPhone Photos to a Mac Without Losing Timestamps
-Once you've shot in **Most Compatible (JPEG)** format:
-- **USB + macOS Image Capture *(best for big boxes)*:** On your iPhone, go to **Settings > Apps > Photos > Transfer to Mac or PC** *(or **Settings > Photos** on older iOS)* and choose **Keep Originals**. Plug into your Mac, open **Image Capture**, and import directly into a local folder. Every file arrives untouched with full timestamps.
-- **AirDrop *(best wireless)*:** Select your photos in the Photos app, tap **Share**, tap **Options** at the top, and toggle **All Photos Data** **on** before sending to your Mac. *(If you kept Live Photos off and didn't edit the shots, you'll get clean original JPEGs; if Live Photos or edits exist, AirDrop may also include companion `.MOV`/`.AAE` files you can ignore.)*
-- **Apple Photos on Mac *(if synced via iCloud)*:** Select your cards and choose **File > Export > Export Unmodified Original**. Avoid the regular **File > Export > Export N Photos** option—it re-saves the image and can drop fine-grained timing details.
+### Moving Photos off Your iPhone
+Once you've shot in **Most Compatible (JPEG)** format, flip these iPhone settings before you transfer so iOS hands over untouched originals:
+- **Before any USB transfer (macOS, Windows, or Linux):** Go to **Settings > Apps > Photos > Transfer to Mac or PC** *(or **Settings > Photos** on older iOS)* and choose **Keep Originals**.
+- **Before AirDrop (to a Mac):** In the Photos app, select your shots, tap **Share**, tap **Options** at the top, and toggle **All Photos Data** **on**.
+- **Before LocalSend (to Windows or Linux):** For guaranteed untouched metadata, save or select your batch through the iPhone **Files** app and send via LocalSend's **File** picker rather than a media-sharing shortcut.
+- **Step-by-step directions for your computer:** Jump to [macOS](#macos), [Windows](#windows), or [Linux](#linux) below.
 
 > [!NOTE]
-> **Already shot a batch in HEIC?** Don't reshoot! If the photos are still on your iPhone, temporarily setting *Transfer to Mac or PC* to **Automatic** converts them to JPEG during USB import (usually keeping the capture date). Or transfer the `.HEIC` originals to your Mac and use the short batch-conversion snippet in the [power-user section](#for-power-users-checking-exif-tags--converting-heic) below to convert to high-quality JPEG while keeping exact timestamps.
+> **Already shot a batch in HEIC?** Don't reshoot! If the photos are still on your iPhone, temporarily setting *Transfer to Mac or PC* to **Automatic** converts them to JPEG during a USB transfer to macOS or Windows (usually keeping the capture date). Or transfer the `.HEIC` originals to your computer and use the batch-conversion tip in the [power-user section](#for-power-users-checking-exif-tags--converting-heic) below to convert to high-quality JPEG without losing timestamps.
 
 ---
 
@@ -207,22 +208,60 @@ Most flatbed lids are bright white, which makes cream or yellowed index cards di
 
 ## Getting Photos onto Your Computer Without Losing Timestamps
 
-**Best way to load cards into RecipeBoxer: a local folder on your computer.** Pointing RecipeBoxer at a local folder keeps both your original camera timestamps and your exact filename order intact. Browser drag-and-drop uploads and cloud connectors work for quick tests, but they don't preserve folder sort order as reliably when timestamps are missing.
+**Best way to load cards into RecipeBoxer: a local folder on your computer.** Pointing RecipeBoxer at a local folder keeps both your original camera timestamps and your exact filename order intact—no re-compression, no mystery date shifts, and fast local reads. Browser drag-and-drop uploads and cloud connectors work for quick tests, but they don't preserve folder sort order as reliably when timestamps are missing. *(If you genuinely need a cloud bridge instead of a local folder, upload directly inside the **Google Drive** app via `+ > Upload` from your camera folder—never through your phone's Share sheet.)*
 
-### Quick Comparison: What Works vs. What to Avoid
+Jump to your computer: [macOS](#macos) · [Windows](#windows) · [Linux](#linux) · [What to Avoid](#what-to-avoid)
 
-| Method | Preserves quality & timestamps? | Notes |
-| :--- | :---: | :--- |
-| **USB to a local folder** *(Image Capture w/ Keep Originals on iPhone; OpenMTP or `adb pull -a` on Mac; File Explorer on Windows)* | **Yes** | Gold standard for large boxes—fast, reliable, zero re-compression. |
-| **LocalSend (Wi-Fi)** | **Yes** | Best wireless option for Android and cross-platform. Pick files inside LocalSend from `DCIM/Camera/`—skip the Android Share sheet. |
-| **AirDrop (iPhone → Mac)** | **Yes** | Tap **Options > All Photos Data** for guaranteed unmodified originals. |
-| **Syncthing-Fork (Wi-Fi)** | **Yes** | Great for automatic ongoing folder sync from Android to Mac/PC. |
-| **Apple Photos "Export Unmodified Original"** | **Yes** | Safe if your iPhone photos already synced to your Mac via iCloud. |
-| **Google Drive direct upload** *(Drive app `+ > Upload` from camera folder)* | **Mostly** | Best cloud option if you can't use a local folder. Never use the phone's Share sheet to send to Drive. |
-| **Google Photos** *(connector, Storage Saver, or Takeout)* | **Avoid** | Google retired its general library-reading API in March 2025, Storage Saver re-compresses photos and can strip timing details, and Takeout splits timestamps into separate `.json` files. |
-| **Messaging apps** *(WhatsApp, SMS/MMS, RCS, Telegram)* | **Avoid** | Heavily re-compress photos and strip capture timestamps. |
-| **Android Share sheet** *(Gallery/Photos → Share → app)* | **Avoid** | Often hands over a scrubbed copy without full metadata. |
-| **Email auto-resize / screenshots / Apple Photos regular Export** | **Avoid** | Shrinks resolution, re-encodes colors, or drops timing metadata. |
+### macOS
+
+**From Android (Pixel, Samsung, OnePlus, Motorola, etc.):**
+- **OpenMTP *(USB, free — best for big boxes)*:** Google retired its old Android File Transfer app for macOS, making **OpenMTP** the simplest wired replacement. Plug your phone in, switch USB mode to **File Transfer**, and drag photos straight out of `DCIM/Camera/` into a local folder. Fast, lossless, and leaves original timestamps untouched.
+- **Image Capture via PTP *(USB, built-in)*:** Don't want to install anything? Switch your phone's USB mode to **PTP / Photo Transfer**, open macOS's built-in **Image Capture**, and import straight into a local folder.
+- **`adb pull -a` *(USB, power users)*:** If you already have Android Platform Tools installed, running `adb pull -a /sdcard/DCIM/Camera/` copies large batches quickly while keeping every byte and file date intact.
+- **LocalSend *(Wi-Fi, free)*:** Install **LocalSend** on both your phone and Mac. Open LocalSend on your phone and pick photos directly from `DCIM/Camera/`—skip Android's Share sheet, which can scrub metadata.
+- **Syncthing-Fork *(Wi-Fi, hands-free)*:** Continuously mirrors a phone folder to your Mac over local Wi-Fi. Install **Syncthing-Fork** on Android (via F-Droid or GitHub; the original official Android app was retired) and standard Syncthing on your Mac.
+- **Quick Share → AirDrop *(Wi-Fi, Pixel 9/10/11 & Galaxy S24/S25/S26 on One UI 8.5+)*:** Set AirDrop on your Mac to *"Everyone for 10 minutes"* and send directly from Quick Share—no Mac app needed. Avoid *"Share as link"* (cloud upload). Direct transfers keep core camera EXIF dates, though macOS file creation dates update to the transfer time; for large boxes where you want completely untouched files, USB or LocalSend is still cleanest.
+
+**From iPhone:**
+- **USB + Image Capture *(best for big boxes)*:** On your iPhone, set **Settings > Apps > Photos > Transfer to Mac or PC** *(or **Settings > Photos** on older iOS)* to **Keep Originals**. Plug into your Mac, unlock the iPhone, open **Image Capture**, and import directly into a local folder. Every file arrives untouched with full timestamps.
+- **AirDrop *(best wireless)*:** Select your photos in the Photos app, tap **Share**, tap **Options** at the top, and toggle **All Photos Data** **on** before sending to your Mac. *(If Live Photos were off and the shots are unedited, you'll get clean original JPEGs; if Live Photos or edits exist, you can ignore any companion `.MOV`/`.AAE` files.)*
+- **Apple Photos `Export Unmodified Original` *(if already synced via iCloud)*:** Select your recipe cards in Apple Photos on your Mac and choose **File > Export > Export Unmodified Original**. Skip regular *Export N Photos*—it re-saves the image and can drop fine-grained timing details.
+
+### Windows
+
+**From Android (Pixel, Samsung, OnePlus, Motorola, etc.):**
+- **USB File Transfer → File Explorer *(best for big boxes)*:** Plug your phone into your PC, tap the USB notification on your phone to choose **File Transfer**, open **File Explorer**, and copy photos straight out of `This PC > [Your Phone] > Internal shared storage > DCIM > Camera` into a local folder. Fast, lossless, and zero extra software required.
+- **Quick Share *(Wi-Fi — best wireless)*:** Built into Android—install **Quick Share by Google** on any 64-bit Windows 10/11 PC (or Samsung's **Quick Share** app from the Microsoft Store if you're on a Galaxy Book). Turn on Wi-Fi and Bluetooth on both devices and send directly over local Wi-Fi, avoiding *"Share as link."* *(Note: File Explorer's "Date created" column shows when a file landed on your PC, not when you took the photo—your embedded EXIF "Date taken" stays intact. Right-click the column header in Details view and enable **Date taken** if you'd like to see it.)*
+- **LocalSend *(Wi-Fi, free)*:** Install **LocalSend** on both your phone and PC, open LocalSend on your phone, and pick photos directly from `DCIM/Camera/`—do **not** send them through Android's Share sheet.
+- **Syncthing-Fork *(Wi-Fi, hands-free)*:** Pair **Syncthing-Fork** on Android (F-Droid or GitHub) with Syncthing on Windows to automatically mirror your camera folder over local Wi-Fi.
+- **`adb pull -a` *(USB, power users)*:** With Android Platform Tools installed, `adb pull -a /sdcard/DCIM/Camera/` is rock-solid for huge batches and keeps exact bytes and file dates intact.
+
+**From iPhone:**
+- **USB with `Keep Originals` → File Explorer *(best for big boxes)*:** On your iPhone, first set **Settings > Apps > Photos > Transfer to Mac or PC** *(or **Settings > Photos** on older iOS)* to **Keep Originals**. Plug into your PC, unlock your iPhone, tap **Trust**, open **File Explorer**, and copy your photos straight out of `This PC > Apple iPhone > Internal Storage > DCIM` (inside the date/camera subfolders) into a local folder. *(Keep your iPhone screen awake during large copies so the connection doesn't pause.)*
+- **iCloud for Windows *(if already synced via iCloud)*:** Downloads full-resolution photos with embedded EXIF *Date taken* timestamps intact. As with Quick Share, Windows sets *Date created* to the download time, but RecipeBoxer reads the embedded EXIF capture time inside the file. *(Prefer not to install the app? Downloading "Unmodified Original" from iCloud.com in your browser also keeps EXIF intact.)*
+- **LocalSend *(Wi-Fi, free — no cloud account needed)*:** Install **LocalSend** on both your iPhone and PC. For guaranteed unmodified bytes and metadata, pick your batch via LocalSend's **File** picker (from the iOS **Files** app) rather than a media-sharing shortcut.
+
+### Linux
+
+Linux works smoothly with both Android and iPhone without proprietary companion suites:
+
+- **LocalSend *(Android & iPhone, Wi-Fi, free — easiest cross-device option)*:** Works identically for both Android and iPhone over local Wi-Fi (available via Flatpak, AppImage, Snap, or your distro's packages). On Android, open LocalSend and select files straight from `DCIM/Camera/` (skip the Android Share sheet); on iPhone, send via the **File** picker from the iOS Files app so metadata stays completely untouched.
+- **USB via your file manager *(Android & iPhone — best for big boxes)*:**
+  - *Android (MTP):* Plug in, switch the phone's USB mode to **File Transfer**, and open your phone in **Nautilus** (GNOME Files), **Dolphin** (KDE), or your preferred file manager to copy directly out of `DCIM/Camera/`.
+  - *iPhone (built-in AFC or `ifuse`):* On your iPhone, set **Settings > Apps > Photos > Transfer to Mac or PC** to **Keep Originals**, plug in, unlock, and tap **Trust**. Most GNOME and KDE desktops mount the iPhone automatically via GVfs AFC / KIO (`libimobiledevice` + `usbmuxd`), letting you copy straight from `DCIM/`. If your file manager doesn't see it or drops permissions on a big batch, mount it manually with `ifuse`: run `idevicepair pair`, `mkdir -p ~/iphone && ifuse ~/iphone`, copy from `~/iphone/DCIM/`, and unmount with `fusermount -u ~/iphone`.
+- **`adb pull -a` *(Android, USB, power users)*:** If MTP feels sluggish on a huge box, `adb pull -a /sdcard/DCIM/Camera/` transfers directly at full USB speed and keeps every byte and file timestamp intact.
+- **Syncthing-Fork *(Android, Wi-Fi, hands-free)*:** Pair **Syncthing-Fork** on Android with standard **Syncthing** on Linux to mirror your camera folder continuously over local Wi-Fi.
+
+### What to Avoid
+
+| Method | Why to skip it |
+| :--- | :--- |
+| **Google Photos** *(connector, Storage Saver, or Takeout)* | Google retired its general library-reading API in March 2025, Storage Saver re-compresses photos and can drop timing details, and Takeout splits timestamps out into separate `.json` files. |
+| **Messaging apps** *(WhatsApp, SMS/MMS, RCS, Telegram, etc.)* | Heavily re-compress photos and strip capture timestamps. |
+| **Android Share sheet** *(Gallery/Photos → Share → third-party app)* | Often hands over a scrubbed or re-encoded copy without full metadata; pick files directly from `DCIM/Camera/` inside your transfer app instead. |
+| **Email auto-resize** | Shrinks resolution, re-encodes colors, and frequently drops timing metadata. |
+| **Screenshots** | Replaces a sharp camera photo with a lower-res screen capture carrying the screenshot time instead of the original capture timestamp. |
+| **Windows Phone Link & Apple Photos regular Export** | Windows Phone Link's wireless photo bridge can serve cached previews or strip EXIF metadata, and Apple Photos' regular *Export N Photos* re-saves the file and can drop fine-grained timing details (use *Export Unmodified Original* instead). |
 
 ---
 
@@ -232,7 +271,12 @@ Most flatbed lids are bright white, which makes cream or yellowed index cards di
 <summary>Verify your folder's EXIF timestamps and orientation with <code>exiftool</code>, or safely batch-convert accidental HEIC photos on macOS</summary>
 
 ### Check EXIF metadata on a folder of photos
-Install ExifTool (`brew install exiftool` on macOS) and spot-check a folder before running RecipeBoxer:
+Install **ExifTool** first:
+- **macOS:** `brew install exiftool`
+- **Windows:** `winget install -e --id OliverBetz.ExifTool` *(or download the standalone executable from [exiftool.org](https://exiftool.org/))*
+- **Linux:** `sudo apt install libimage-exiftool-perl` (Ubuntu/Debian) or `sudo dnf install perl-Image-ExifTool` (Fedora)
+
+Then spot-check a folder before running RecipeBoxer:
 
 ```bash
 exiftool -a -G1 -s -FileName -FileType -ImageSize -Orientation \
