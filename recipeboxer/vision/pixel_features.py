@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, List, Optional, Tuple, Union
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 from scipy.ndimage import binary_opening
 from scipy.signal import find_peaks
 
@@ -127,19 +127,29 @@ def rgb_array_to_lab(rgb: np.ndarray) -> np.ndarray:
 
 
 def _load_image(image: Union[Image.Image, Path, str, bytes]) -> Image.Image:
-    """Normalizes input representation into a PIL Image instance."""
+    """Normalizes input representation into an upright PIL Image instance (applying EXIF orientation)."""
     if isinstance(image, Image.Image):
-        return image.copy()
+        try:
+            return ImageOps.exif_transpose(image).copy()
+        except Exception:
+            return image.copy()
     if isinstance(image, (str, Path)):
         p = Path(image)
         if not p.exists():
             raise FileNotFoundError(f"Image path not found: {p}")
         with Image.open(p) as im:
-            return im.copy()
+            try:
+                return ImageOps.exif_transpose(im).copy()
+            except Exception:
+                return im.copy()
     if isinstance(image, bytes):
         if len(image) == 0:
             raise ValueError("Empty image bytes passed.")
-        return Image.open(io.BytesIO(image)).copy()
+        with Image.open(io.BytesIO(image)) as im:
+            try:
+                return ImageOps.exif_transpose(im).copy()
+            except Exception:
+                return im.copy()
     raise TypeError(f"Unsupported image input type: {type(image)}")
 
 
@@ -494,11 +504,23 @@ def compute_pixel_features(
     # 3. Deskew orientation detection
     deskew_angle = detect_skew_angle(cropped_card)
     if abs(deskew_angle) >= 0.2:
+        if cropped_card.mode == "RGB":
+            fill_val: Any = (255, 255, 255)
+        elif cropped_card.mode == "RGBA":
+            fill_val = (255, 255, 255, 255)
+        elif cropped_card.mode == "LA":
+            fill_val = (255, 255)
+        elif cropped_card.mode == "1":
+            fill_val = 1
+        elif cropped_card.mode == "CMYK":
+            fill_val = (0, 0, 0, 0)
+        else:
+            fill_val = 255
         deskewed_card = cropped_card.rotate(
             -deskew_angle,
             resample=Image.BILINEAR,
             expand=True,
-            fillcolor=(255, 255, 255),
+            fillcolor=fill_val,
         )
     else:
         deskewed_card = cropped_card

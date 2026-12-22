@@ -623,10 +623,12 @@ class RecipeBoxerAgent:
                             fp = fp.model_copy()
                         fp.card_id = card.card_id
                         fp.image_path = str(card.file_path)
+                        if card.capture_meta is not None:
+                            fp.capture = card.capture_meta.model_copy()
                         session.fingerprints[card.card_id] = fp
                         if effective_cache:
                             try:
-                                effective_cache.put(fp)
+                                effective_cache.put(fp.model_copy(update={"capture": None}))
                             except Exception:
                                 pass
                     else:
@@ -635,6 +637,8 @@ class RecipeBoxerAgent:
                             cached_fp = cached_fp.model_copy()
                             cached_fp.card_id = card.card_id
                             cached_fp.image_path = str(card.file_path)
+                            if card.capture_meta is not None:
+                                cached_fp.capture = card.capture_meta.model_copy()
                             session.fingerprints[card.card_id] = cached_fp
                 else:
                     new_cards.append(card)
@@ -810,7 +814,16 @@ class RecipeBoxerAgent:
                         session.enqueue_hitl_failure(failure)
 
 
+                # Wire ScannedCard.capture_meta -> VisualFingerprint.capture for all Stage 2 fingerprints
+                # (including mock/cached extractors). Note: fp.pixel (compute_pixel_features) is
+                # intentionally left opt-in/unwired here because calibration_default.json's UP3 models
+                # were fitted without fp.pixel (llr_ink_hue / llr_aspect_ratio have zero variance/weight
+                # and paper_lab / ruling rely on Gemini's WB-aware descriptors).
+                card_by_id = {c.card_id: c for c in cards}
                 for fp in ingestion_result.fingerprints:
+                    src_card = card_by_id.get(fp.card_id)
+                    if src_card is not None and src_card.capture_meta is not None and fp.capture is None:
+                        fp.capture = src_card.capture_meta.model_copy()
                     session.fingerprints[fp.card_id] = fp
                 session.progress_metrics.fingerprinted = len(session.fingerprints)
 
@@ -839,9 +852,10 @@ class RecipeBoxerAgent:
                 # 1. Build ImageProvider from session.cards and fingerprints
                 path_map: Dict[str, Any] = {}
                 for c in session.cards:
-                    if getattr(c, "card_id", None) and getattr(c, "path", None):
-                        path_map[c.card_id] = c.path
-                        path_map[Path(c.path).name] = c.path
+                    c_path = getattr(c, "file_path", None) or getattr(c, "path", None)
+                    if getattr(c, "card_id", None) and c_path:
+                        path_map[c.card_id] = c_path
+                        path_map[Path(c_path).name] = c_path
                 for fp in new_fps:
                     if fp.card_id and getattr(fp, "image_path", None):
                         path_map[fp.card_id] = fp.image_path

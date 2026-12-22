@@ -33,7 +33,7 @@ import threading
 from typing import Any, Dict, Optional, Tuple, Union
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 from scipy.ndimage import (
     binary_dilation,
     binary_fill_holes,
@@ -119,7 +119,9 @@ def _get_cache_key(image: Union[Image.Image, Path, str, bytes]) -> str:
                 pass
         try:
             raw = image.tobytes()
-            key = f"im:{image.size}:{image.mode}:{hashlib.sha256(raw).hexdigest()}"
+            exif = image.getexif()
+            ori = exif.get(274) if exif else None
+            key = f"im:{image.size}:{image.mode}:o{ori}:{hashlib.sha256(raw).hexdigest()}"
         except Exception:
             key = f"id:{id(image)}"
         setattr(image, "_rb_cache_key", key)
@@ -128,19 +130,32 @@ def _get_cache_key(image: Union[Image.Image, Path, str, bytes]) -> str:
 
 
 def _to_pil_image(image: Union[Image.Image, Path, str, bytes]) -> Image.Image:
-    """Helper to convert diverse input representations into a PIL Image."""
+    """Helper to convert diverse input representations into an upright PIL Image (applying EXIF orientation)."""
     if isinstance(image, Image.Image):
+        try:
+            exif = image.getexif()
+            if exif and exif.get(274) in (2, 3, 4, 5, 6, 7, 8):
+                return ImageOps.exif_transpose(image).copy()
+        except Exception:
+            pass
         return image
     if isinstance(image, (str, Path)):
         p = Path(image)
         if not p.exists():
             raise FileNotFoundError(f"Image path does not exist: {p}")
         with Image.open(p) as im:
-            return im.copy()
+            try:
+                return ImageOps.exif_transpose(im).copy()
+            except Exception:
+                return im.copy()
     if isinstance(image, bytes):
         if len(image) == 0:
             raise ValueError("Cannot decode empty image bytes.")
-        return Image.open(io.BytesIO(image)).copy()
+        with Image.open(io.BytesIO(image)) as im:
+            try:
+                return ImageOps.exif_transpose(im).copy()
+            except Exception:
+                return im.copy()
     raise TypeError(f"Unsupported image input type: {type(image)}")
 
 

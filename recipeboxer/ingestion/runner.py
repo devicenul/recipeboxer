@@ -219,6 +219,8 @@ class IngestionRunner:
                         if self.cache.contains(card.sha256_hash):
                             cached_fp = self.cache.get(card.sha256_hash, image_path=str(card.file_path))
                             if cached_fp is not None:
+                                if card.capture_meta is not None:
+                                    cached_fp.capture = card.capture_meta.model_copy()
                                 async with self._lock:
                                     progress.processed_cards += 1
                                     progress.cached_cards += 1
@@ -253,10 +255,14 @@ class IngestionRunner:
                     if fp is not None and not isinstance(fp, VisualFingerprint) and hasattr(fp, "model_dump"):
                         fp = VisualFingerprint.model_validate(fp.model_dump(mode="json"))
 
-                    # Store newly extracted fingerprint in cache
+                    # Attach current scan's capture_meta if extractor did not populate it
+                    if fp is not None and fp.capture is None and card.capture_meta is not None:
+                        fp.capture = card.capture_meta.model_copy()
+
+                    # Store newly extracted fingerprint in cache (strip transient per-run capture_meta)
                     if self.cache is not None and fp is not None:
                         try:
-                            self.cache.put(fp)
+                            self.cache.put(fp.model_copy(update={"capture": None}))
                         except Exception as exc:
                             logger.warning(f"Failed to cache fingerprint for {card.card_id}: {exc}")
 

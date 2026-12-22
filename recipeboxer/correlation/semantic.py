@@ -41,6 +41,7 @@ from recipeboxer.models.failures import (
 from recipeboxer.extraction.grounding import levenshtein_distance
 from recipeboxer.prompts import PromptRecord, get_prompt
 from recipeboxer.vision.heuristics import calculate_heuristic_distance
+from recipeboxer.vision.preprocessing import normalize_exif_orientation_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -367,26 +368,33 @@ def _validate_evidence_quotes(
 
 
 def _fetch_image_bytes(images: Any, card: VisualFingerprint) -> bytes:
-    """Helper to safely fetch image bytes from ImageProvider or filesystem."""
+    """Helper to safely fetch upright image bytes from ImageProvider or filesystem.
+
+    Applies EXIF orientation normalization ONLY when Orientation is in {2..8};
+    Orientation=1 or missing EXIF passes raw bytes through untouched.
+    """
+    raw_data: bytes = b""
     if images is not None:
         if hasattr(images, "get"):
             data = images.get(card.card_id)
             if data:
-                return data
+                raw_data = data
         elif callable(images):
             try:
                 data = images(card.card_id)
                 if data:
-                    return data
+                    raw_data = data
             except Exception:
                 pass
-    if card.image_path:
+    if not raw_data and card.image_path:
         p = Path(card.image_path)
         if p.exists() and p.is_file():
             try:
-                return p.read_bytes()
+                raw_data = p.read_bytes()
             except Exception:
                 pass
+    if raw_data:
+        return normalize_exif_orientation_bytes(raw_data, jpeg_quality=92)
     return b""
 
 

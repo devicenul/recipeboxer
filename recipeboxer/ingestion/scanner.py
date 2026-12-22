@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional, Set, Tuple, Union
-from PIL import Image
+from PIL import Image, ImageOps
 
 from recipeboxer.ingestion.capture import capture_gap_seconds, read_capture_meta
 from recipeboxer.models.features import CaptureMeta
@@ -134,16 +134,17 @@ def validate_and_load_card(
     # 1. Compute SHA-256 hash
     sha256_hash = compute_file_sha256(file_path)
 
-    # 2. PIL Image verification & metadata extraction
+    # 2. PIL Image verification & metadata extraction (reporting EXIF-transposed upright dims)
     try:
         with Image.open(file_path) as img:
             img.verify()
 
         # After verify(), file pointer is closed; re-open to inspect dimensions & format
         with Image.open(file_path) as img:
-            width, height = img.size
             img_format = (img.format or file_path.suffix.lstrip(".").upper())
             img_mode = img.mode
+            transposed = ImageOps.exif_transpose(img)
+            width, height = transposed.size
 
             if width <= 0 or height <= 0:
                 raise ValueError(f"Invalid image dimensions ({width}x{height}) for {file_path}")
