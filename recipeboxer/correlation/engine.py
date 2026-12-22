@@ -207,6 +207,10 @@ def _is_candidate_anchor(fp: VisualFingerprint) -> bool:
     """Returns True if the card can act as an anchor card (recipe front/start)."""
     if is_likely_reject(fp):
         return False
+    # Multi-recipe pages/spreads can start with an incoming continuation at the top while their
+    # final recipe continues onto the next page, so they must always be eligible as anchors.
+    if getattr(fp, "contains_multiple_recipes", False) is True:
+        return True
     if getattr(fp, "looks_like_back", False) is True:
         return False
     if has_continuation_title(fp):
