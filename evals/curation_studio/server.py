@@ -792,11 +792,11 @@ def create_app(
 
             active_raw_list: List[Dict[str, Any]] = []
             active_match_list: List[Dict[str, Any]] = []
-            excluded_pred_pairs: List[Tuple[int, Dict[str, Any]]] = []
+            excluded_pred_pairs: List[Tuple[int, Dict[str, Any], Optional[Dict[str, Any]]]] = []
             for orig_idx, (pr_raw, pr_match) in enumerate(zip(pred_raw_list, pred_for_match)):
                 p_faces = {_norm_face(f) for f in (pr_raw.get("image_ids") or pr_raw.get("faces") or []) if str(f or "").strip()}
                 if p_faces and p_faces.issubset(excluded_faces_only):
-                    excluded_pred_pairs.append((orig_idx, pr_raw))
+                    excluded_pred_pairs.append((orig_idx, pr_raw, None))
                 else:
                     active_raw_list.append(pr_raw)
                     active_match_list.append(pr_match)
@@ -804,6 +804,21 @@ def create_app(
             matched_pairs, unmatched_preds, unmatched_golds = match_recipes_by_content(
                 active_match_list, gold_text, min_overlap=0.10
             )
+            if excluded_all and unmatched_preds:
+                unmatched_match_objs = [active_match_list[p_idx] for p_idx in unmatched_preds]
+                excl_matches, _, _ = match_recipes_by_content(
+                    unmatched_match_objs,
+                    excluded_all,
+                    min_overlap=0.10,
+                    require_face_overlap=True,
+                )
+                matched_excl_p: set = set()
+                for local_p_idx, eg_idx, _sim in excl_matches:
+                    p_idx = unmatched_preds[local_p_idx]
+                    matched_excl_p.add(p_idx)
+                    excluded_pred_pairs.append((p_idx, active_raw_list[p_idx], excluded_all[eg_idx]))
+                if matched_excl_p:
+                    unmatched_preds = [p_idx for p_idx in unmatched_preds if p_idx not in matched_excl_p]
             for p_idx, g_idx, sim in matched_pairs:
                 pr_raw = active_raw_list[p_idx]
                 pr_match = active_match_list[p_idx]
@@ -891,10 +906,10 @@ def create_app(
                     "review": reviews_map.get(item_key),
                 })
 
-            for orig_idx, pr_raw in excluded_pred_pairs:
+            for orig_idx, pr_raw, pre_matched_excl in excluded_pred_pairs:
                 pred_id = pr_raw.get("pred_id") or f"p{orig_idx}"
                 pf_set = {_norm_face(f) for f in (pr_raw.get("image_ids") or []) if str(f or "").strip()}
-                matched_excl = next(
+                matched_excl = pre_matched_excl or next(
                     (
                         r for r in excluded_all
                         if pf_set & {_norm_face(f) for f in (r.get("faces") or [])}

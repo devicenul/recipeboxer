@@ -1,5 +1,8 @@
 # Project: RecipeBoxer Cloud Storage Removal & Google Integrations Refactor
 
+> [!NOTE]
+> **Completed Historical Refactor Record**: This document captures the completed Cloud Storage (S3/GCS) removal and Google integrations UI refactor (`M1`–`M4`). For current end-to-end project documentation, see [`README.md`](README.md), [`CAPTURING.md`](CAPTURING.md), [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/ROADMAP.md`](docs/ROADMAP.md), and [`_agents/README.md`](_agents/README.md).
+
 ## Architecture
 RecipeBoxer is a desktop-first web application featuring a Python FastAPI backend and a React (TypeScript + Vite + Tailwind CSS) frontend.
 - **Backend**: FastAPI REST server providing ingestion pipelines, OCR/recipe extraction, search, curation, and export services. Sources are modular plugins inheriting from `BaseSourceProvider` registered in `SourceProviderRegistry`.
@@ -49,7 +52,7 @@ RecipeBoxer is a desktop-first web application featuring a Python FastAPI backen
 ## Code Layout
 
 ### Backend Ownership Boundaries
-- `recipeboxer/sources/s3_gcs.py` (to delete)
+- `recipeboxer/sources/s3_gcs.py` *(deleted)*
 - `recipeboxer/sources/__init__.py`
 - `recipeboxer/sources/registry.py`
 - `recipeboxer/sources/base.py`

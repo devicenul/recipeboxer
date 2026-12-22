@@ -60,22 +60,64 @@ def lab_to_rgb(lab_l: float, lab_a: float, lab_b: float) -> Tuple[int, int, int]
     return (r, g, b)
 
 
+def _safe_exif_transpose(im: Image.Image) -> Image.Image:
+    """Applies EXIF orientation transposition safely, preserving a fresh copy."""
+    try:
+        return ImageOps.exif_transpose(im).copy()
+    except Exception:
+        return im.copy()
+
+
+def normalize_exif_orientation_bytes(raw_bytes: bytes, jpeg_quality: int = 92) -> bytes:
+    """Normalizes EXIF orientation on encoded image bytes ONLY when Orientation is in {2..8}.
+
+    When EXIF Orientation (tag 274) is absent or 1 (normal), returns ``raw_bytes`` untouched
+    with zero re-encode overhead. Non-decodable / synthetic byte buffers are also returned
+    untouched. Only rotated/mirrored images (Orientation in 2..8) are transposed via
+    ``ImageOps.exif_transpose()`` and re-encoded as JPEG (without the rotated EXIF tag)
+    so downstream vision models and normalized bounding boxes align with upright pixels.
+    """
+    if not raw_bytes:
+        return raw_bytes
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as im:
+            exif = im.getexif()
+            orientation = exif.get(274) if exif else None
+            if orientation not in (2, 3, 4, 5, 6, 7, 8):
+                return raw_bytes
+            transposed = ImageOps.exif_transpose(im)
+            if transposed.mode in ("RGBA", "LA"):
+                bg = Image.new("RGB", transposed.size, (255, 255, 255))
+                bg.paste(transposed, mask=transposed.split()[-1])
+                out_im = bg
+            elif transposed.mode not in ("RGB", "L"):
+                out_im = transposed.convert("RGB")
+            else:
+                out_im = transposed
+            buf = io.BytesIO()
+            out_im.save(buf, format="JPEG", quality=jpeg_quality, optimize=True)
+            return buf.getvalue()
+    except Exception:
+        return raw_bytes
+
+
 def _load_pil_image(
     image: Union[Image.Image, Path, str, bytes],
 ) -> Image.Image:
-    """Helper to convert multiple input representations into a PIL Image."""
+    """Helper to convert multiple input representations into an upright PIL Image."""
     if isinstance(image, Image.Image):
-        return image.copy()
+        return _safe_exif_transpose(image)
     if isinstance(image, (str, Path)):
         p = Path(image)
         if not p.exists():
             raise FileNotFoundError(f"Image path does not exist: {p}")
         with Image.open(p) as im:
-            return im.copy()
+            return _safe_exif_transpose(im)
     if isinstance(image, bytes):
         if len(image) == 0:
             raise ValueError("Cannot decode empty image bytes.")
-        return Image.open(io.BytesIO(image)).copy()
+        with Image.open(io.BytesIO(image)) as im:
+            return _safe_exif_transpose(im)
     raise TypeError(f"Unsupported image input type: {type(image)}")
 
 

@@ -317,6 +317,24 @@ def evaluate_deck(
         active_pred_recipes, gold_recipes, min_overlap=min_overlap
     )
 
+    # 2b. Exclude predictions on multi-recipe pages that match an excluded gold recipe (memorization /
+    # partial-fragment exclusion) so they aren't miscounted as hallucinations or ECE failures.
+    multi_excluded_pred_indices: set = set()
+    if excluded_idx and unmatched_preds:
+        excluded_gold = [gold_all[i] for i in excluded_idx]
+        unmatched_pred_objs = [active_pred_recipes[p_idx] for p_idx in unmatched_preds]
+        excl_matches, _, _ = match_recipes_by_content(
+            unmatched_pred_objs,
+            excluded_gold,
+            min_overlap=min_overlap,
+            require_face_overlap=True,
+        )
+        for local_p_idx, _eg_idx, _sim in excl_matches:
+            multi_excluded_pred_indices.add(unmatched_preds[local_p_idx])
+        if multi_excluded_pred_indices:
+            unmatched_preds = [p_idx for p_idx in unmatched_preds if p_idx not in multi_excluded_pred_indices]
+            excluded_pred_count += len(multi_excluded_pred_indices)
+
     deck_type = deck_gt.get("deck_type", "mixed")
     image_modality_map: Dict[str, str] = {}
     for img in deck_gt.get("images", []):
@@ -471,7 +489,7 @@ def evaluate_deck(
     matched_only_summary = aggregate_extraction(matched_rows)
     end_to_end_summary = aggregate_extraction(matched_rows + omitted_rows)
 
-    n_pred_total = len(active_pred_recipes)
+    n_pred_total = len(active_pred_recipes) - len(multi_excluded_pred_indices)
     n_gold_total = len(gold_recipes)
     n_unmatched_pred = len(unmatched_preds)
     n_omitted_gold = len(unmatched_golds)

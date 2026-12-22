@@ -89,6 +89,23 @@ _FROM_DIRECTIONS_SUFFIX_RE = re.compile(
     r"\s*\(\s*from\s+directions(?:\s*;\s*no\s+amount\s+specified)?\s*\)\s*$",
     re.IGNORECASE,
 )
+_CROSSED_OUT_SPAN_RE = re.compile(r"\[crossed\s*out\s*:[^\]]*\]", re.IGNORECASE)
+
+
+def _strip_crossed_out(text: Optional[str]) -> str:
+    """Removes inline ``[crossed out: ...]`` markers and collapses extra whitespace."""
+    if not text:
+        return ""
+    cleaned = _CROSSED_OUT_SPAN_RE.sub("", text)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _is_fully_crossed_out(text: Optional[str]) -> bool:
+    """True when ``text`` contains ``[crossed out: ...]`` and no substantive text outside it."""
+    if not text or not _CROSSED_OUT_SPAN_RE.search(text):
+        return False
+    remainder = re.sub(r"[^a-zA-Z0-9]+", "", _strip_crossed_out(text))
+    return not remainder
 
 
 def _postprocess_recipe(
@@ -120,7 +137,16 @@ def _postprocess_recipe(
     has_illegible = False
 
     for section in recipe.sections:
+        filtered_ingredients = []
         for ing in section.ingredients:
+            # Drop visibly crossed-out ingredient lines and strip inline [crossed out: ...] spans
+            if _is_fully_crossed_out(ing.original_text) or _is_fully_crossed_out(ing.item):
+                continue
+            if ing.original_text and _CROSSED_OUT_SPAN_RE.search(ing.original_text):
+                ing.original_text = _strip_crossed_out(ing.original_text)
+            if ing.item and _CROSSED_OUT_SPAN_RE.search(ing.item):
+                ing.item = _strip_crossed_out(ing.item)
+
             # Strip stray '(from directions...)' annotation leaked into original_text / item
             if ing.original_text:
                 m_dir = _FROM_DIRECTIONS_SUFFIX_RE.search(ing.original_text)
@@ -169,8 +195,19 @@ def _postprocess_recipe(
 
             if ing.legibility in (Legibility.UNCERTAIN, Legibility.ILLEGIBLE):
                 has_illegible = True
+            filtered_ingredients.append(ing)
+        section.ingredients = filtered_ingredients
 
+        filtered_steps = []
         for step in section.steps:
+            # Drop visibly crossed-out steps and strip inline [crossed out: ...] spans
+            if _is_fully_crossed_out(step.original_text) or _is_fully_crossed_out(step.text):
+                continue
+            if step.original_text and _CROSSED_OUT_SPAN_RE.search(step.original_text):
+                step.original_text = _strip_crossed_out(step.original_text)
+            if step.text and _CROSSED_OUT_SPAN_RE.search(step.text):
+                step.text = _strip_crossed_out(step.text)
+
             # Bound source_face
             if step.source_face is None or step.source_face < 0 or step.source_face > max_face_idx:
                 step.source_face = 0
@@ -193,6 +230,8 @@ def _postprocess_recipe(
 
             if step.legibility in (Legibility.UNCERTAIN, Legibility.ILLEGIBLE):
                 has_illegible = True
+            filtered_steps.append(step)
+        section.steps = filtered_steps
 
     # 3. Add ILLEGIBLE_CONTENT warning if illegibility detected
     if has_illegible and not any(w.code == "ILLEGIBLE_CONTENT" for w in recipe.warnings):

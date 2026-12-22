@@ -12,6 +12,7 @@ CRITICAL INSTRUCTIONS:
    - Identify candidate faces that directly continue the recipe on the Anchor face: the next side, the front of the next card, or a later card of the SAME recipe.
    - If a "Prior recipe context" block is shown (earlier faces of the recipe already linked before the Anchor), use BOTH the Anchor face and that prior title/ingredients context to judge whether any candidate continues the same recipe onto a subsequent card (e.g., "Card 2: <Title> (cont.)", continuing step numbers, or directions using those ingredients).
    - Judge continuity from the text: a sentence or ingredient list cut off at the end of the Anchor that resumes at the top of the candidate, continuing step numbers (e.g. 4 -> 5), continuation markers ("over", "cont'd", "card 2", "see next card"), directions that use ingredients listed on the Anchor or prior faces, matching handwriting/ink/stock.
+   - Visible mirrored letterhead or ink bleed-through through the reverse of thin stationery, matching paper and handwriting, or a short back-of-card cooking note directly referencing the front dish or method is valid forensic continuity evidence.
    - A candidate that begins a DIFFERENT recipe (its own new title at the top and its own complete ingredient list) does not continue the Anchor, even if it is the same kind of dish.
    - List the chosen candidates in strict reading sequence order (e.g. ["Candidate 2", "Candidate 1"]).
    - If NONE of the candidates continue the Anchor recipe, return an empty list or ["none"] for continuations.

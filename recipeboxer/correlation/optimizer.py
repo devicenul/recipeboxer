@@ -18,6 +18,7 @@ import numpy as np
 from scipy.optimize import LinearConstraint, linear_sum_assignment, milp
 
 from recipeboxer.config import get_settings
+from recipeboxer.correlation.content import starts_with_incoming_continuation
 from recipeboxer.correlation.semantic import GeminiSemanticVerifier
 from recipeboxer.models.correlation import CorrelationProposal, CorrelationResult
 from recipeboxer.models.domain import CardRole, VisualFingerprint
@@ -33,10 +34,22 @@ def _is_title_bearing_start(node_id: str, node_costs: Dict[str, Dict[str, Any]])
     return bool(has_title)
 
 
+def _node_accepts_incoming_continuation(node_id: str, node_costs: Dict[str, Dict[str, Any]]) -> bool:
+    """True when node_costs marks a card as starting mid-recipe (cut-off start or multi-recipe page with title below top)."""
+    priors = node_costs.get(node_id, {})
+    if priors.get("text_cut_off_start") is True:
+        return True
+    if priors.get("contains_multiple_recipes") is True and priors.get("title_at_top") is False:
+        return True
+    return False
+
+
 def _titles_conflict(u: str, v: str, node_costs: Dict[str, Dict[str, Any]]) -> bool:
     """Checks whether two nodes bear genuinely conflicting (distinct) recipe titles."""
     priors_u = node_costs.get(u, {})
     priors_v = node_costs.get(v, {})
+    if _node_accepts_incoming_continuation(v, node_costs):
+        return False
     t_u = (priors_u.get("visible_title") or "").strip()
     t_v = (priors_v.get("visible_title") or "").strip()
     if not t_u or not t_v:
@@ -216,7 +229,7 @@ def path_cover(
         c_no_succ[u] = max(0.18, c_succ)
 
         is_st = float(u_priors.get("is_start", 0.5))
-        if _is_title_bearing_start(u, node_costs):
+        if _is_title_bearing_start(u, node_costs) and not _node_accepts_incoming_continuation(u, node_costs):
             is_st = max(is_st, 0.90)
         # Having no predecessor is discounted if card is a start; penalized if continuation
         c_pred = base_stop_cost - 0.6 * (is_st - 0.5)
@@ -232,6 +245,8 @@ def path_cover(
 
     for (u, v), p in links.items():
         if u in node_to_idx and v in node_to_idx and u != v:
+            if _titles_conflict(u, v, node_costs):
+                continue
             i, j = node_to_idx[u], node_to_idx[v]
             p_clamped = max(1e-6, min(1.0 - 1e-6, float(p)))
             C[i, j] = -math.log(p_clamped)
@@ -544,6 +559,9 @@ class PairingOptimizer:
                 "is_start": is_start,
                 "has_title": has_title,
                 "visible_title": getattr(fp, "visible_title", None),
+                "text_cut_off_start": getattr(fp, "text_cut_off_start", None) is True,
+                "contains_multiple_recipes": getattr(fp, "contains_multiple_recipes", False) is True,
+                "title_at_top": bool(has_title and not starts_with_incoming_continuation(fp)),
             }
 
         # Run global path cover

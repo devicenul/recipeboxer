@@ -30,6 +30,8 @@ from recipeboxer.correlation.guards import (
     STRICT_MIN_SV_CONF,
     STRONG_MIN_SV_CONF,
     DomainSupport,
+    _head_tokens,
+    _words,
     has_continuation_title,
     is_likely_reject,
     is_nonrecipe,
@@ -205,6 +207,10 @@ def _is_candidate_anchor(fp: VisualFingerprint) -> bool:
     """Returns True if the card can act as an anchor card (recipe front/start)."""
     if is_likely_reject(fp):
         return False
+    # Multi-recipe pages/spreads can start with an incoming continuation at the top while their
+    # final recipe continues onto the next page, so they must always be eligible as anchors.
+    if getattr(fp, "contains_multiple_recipes", False) is True:
+        return True
     if getattr(fp, "looks_like_back", False) is True:
         return False
     if has_continuation_title(fp):
@@ -213,6 +219,31 @@ def _is_candidate_anchor(fp: VisualFingerprint) -> bool:
     if "CONTINUATION" in role_str or "BACK" in role_str:
         return False
     return True
+
+
+def _title_appears_at_top(fp: VisualFingerprint) -> bool:
+    """True when a titled face's visible_title appears at the top (or no top lines are available)."""
+    title = (getattr(fp, "visible_title", None) or "").strip()
+    if not title:
+        return False
+    first_parts: List[str] = [
+        str(ln).strip() for ln in list(getattr(fp, "first_lines", None) or [])[:1] if str(ln).strip()
+    ]
+    bt = getattr(fp, "boundary_text", None)
+    bt_first = (getattr(bt, "first_line", None) or "").strip() if bt is not None else ""
+    if bt_first:
+        first_parts.append(bt_first)
+    if not first_parts:
+        return True
+    head = " ".join(first_parts)
+    t_tokens = _head_tokens(title)
+    if not t_tokens:
+        all_t = set(_words(title))
+        if not all_t:
+            return True
+        return (len(all_t & set(_words(head))) / len(all_t)) >= 0.5
+    head_words = set(_words(head))
+    return (len(t_tokens & head_words) / len(t_tokens)) >= 0.5
 
 
 class GroupingEngine:
@@ -856,19 +887,19 @@ class GroupingEngine:
                 eff_rl = rank_logit.get(edge, 0.0)
                 eff_pos_direct = edge in pos_direct
                 eff_pos_chain = edge in verified_positive_edges
-                if gate is None and edge in verified_positive_edges and not strict_mode:
+                if gate is None and edge in verified_positive_edges:
                     q_edge = sv_q.get(edge)
-                    if edge in chain_ext_edges and sv_positive_ok(q_edge, STRONG_MIN_SV_CONF):
+                    if not strict_mode and edge in chain_ext_edges and sv_positive_ok(q_edge, STRONG_MIN_SV_CONF):
                         head_id = chain_head_by_tail.get(edge[0])
                         if head_id:
                             eff_rl = max(eff_rl, rank_logit.get((head_id, edge[1]), -12.0))
                         eff_pos_direct = False
                         eff_pos_chain = True
                     elif (
-                        len(fps) >= 50
+                        ((not strict_mode and len(fps) >= 50) or (strict_mode and link_ood_m is None))
                         and n_out.get(edge[0], 0) == 1
                         and n_into.get(edge[1], 0) == 1
-                        and sv_positive_ok(q_edge, 0.85)
+                        and sv_positive_ok(q_edge, STRONG_MIN_SV_CONF)
                     ):
                         eff_rl = max(eff_rl, -2.5)
                 vec = link_feature_vector(
@@ -961,6 +992,9 @@ class GroupingEngine:
                 "is_start": prior.get("is_start", 0.50),
                 "has_title": has_title,
                 "visible_title": getattr(fp, "visible_title", None),
+                "text_cut_off_start": bool(getattr(fp, "text_cut_off_start", False) is True),
+                "contains_multiple_recipes": bool(getattr(fp, "contains_multiple_recipes", False) is True),
+                "title_at_top": _title_appears_at_top(fp),
             }
 
         # 6. Global Min-Cost Path Cover Optimization
@@ -1020,6 +1054,17 @@ class GroupingEngine:
                 fp = fp_by_id.get(cid)
                 is_deg = bool(getattr(fp, "degraded", False))
                 likely_rej = bool(fp is not None and is_likely_reject(fp))
+                if (
+                    can_verify
+                    and fp is not None
+                    and not is_deg
+                    and not likely_rej
+                    and getattr(fp, "has_ingredients", None) is False
+                    and getattr(fp, "has_directions", None) is False
+                ):
+                    desc_cid = desc_cache.setdefault(cid, card_descriptor(fp))
+                    if is_nonrecipe(desc_cid, fp):
+                        likely_rej = True
 
                 if likely_rej:
                     sem_verified = bool(can_verify)

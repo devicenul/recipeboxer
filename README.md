@@ -8,7 +8,7 @@ RecipeBoxer is built for real-world kitchen archives: faded cursive index cards,
 
 ## From Shoebox to Heirloom Cookbook
 
-1. **Bring your box as-is.** Scan or photograph cards into a local folder, drag-and-drop them in the web UI, or pull from Google Photos, Google Drive, or cloud storage (S3 / GCS). Re-running on a growing collection automatically skips cards already seen (via SHA-256 content hashing) so you never pay to process the same card twice.
+1. **Bring your box as-is.** Scan or photograph cards into a local folder (see [CAPTURING.md](CAPTURING.md) for phone, scanner, and photo-transfer tips), drag-and-drop them in the web UI, or pull from Google Photos, Google Drive, or cloud storage (S3 / GCS). Re-running on a growing collection automatically skips cards already seen (via SHA-256 content hashing) so you never pay to process the same card twice.
 2. **Review groupings and multi-recipe pages side-by-side.** RecipeBoxer pairs fronts with backs and chains multi-card recipes (`Part 1 of N`), then pauses in a keyboard-driven review queue (`Space` to approve, `S` to skip, `B` to keep standalone, `X` to reject, `Tab` for alternate matches). You can reorder cards, split a cookbook page containing multiple recipes into separate cropped regions, and skip non-recipe clutter like blank backs or handwritten shopping lists.
 3. **Edit transcripts next to the original scan.** The 50/50 split-screen editor puts the card image beside the structured ingredients and directions, with synchronized pan/zoom (up to 400%), 90° rotation, brightness/contrast controls, and negative inversion for faint pencil. Ambiguous or damaged handwriting is marked with `UNCERTAIN` underlines or `[illegible: faded/stain/torn]` badges instead of being silently guessed.
 4. **Create lasting family artifacts.** Organize recipes by Course, Contributor, Tags, Alphabetical, or custom drag-and-drop order, then export into the formats below—from print-ready cookbooks to recipe apps and long-term backups.
@@ -144,8 +144,9 @@ An October 2026 internal audit found earlier benchmarks were compromised by mani
 
 ## Documentation Index
 
-### User & Architecture Docs (`docs/`)
+### User & Architecture Docs
 
+- [CAPTURING.md](CAPTURING.md) — Practical guide to photographing or scanning recipe cards (Google Pixel, Samsung Galaxy, other Android phones, iPhone, and flatbed/sheetfed scanners) and transferring them without losing timestamps.
 - [docs/USER_GUIDE.md](docs/USER_GUIDE.md) — API key setup, privacy guidance, quality profiles, spend caps, legibility markers, and exporting.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Pipeline stages, `DeckBackground` likelihood ratios, path-cover optimization, `LLMClient` & `BudgetGuard`, and Schema v2.
 - [docs/EVALS.md](docs/EVALS.md) — Corpus tiers (`T0`–`T4`), black-box harness, `age`-encrypted vault, metrics, and honest baselines.

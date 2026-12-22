@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
-from PIL import Image, ImageFilter
+from PIL import Image, ImageFilter, ImageOps
 from pydantic import BaseModel, Field, model_validator
 
 from recipeboxer.ai.client import ImagePart, LLMClient, LLMRequest, LLMStage, TextPart, create_llm_client
@@ -46,10 +46,14 @@ from recipeboxer.models.failures import (
     FingerprintUnavailable,
     StageUnavailableError,
 )
+from recipeboxer.models.features import CaptureMeta
 from recipeboxer.prompts import get_prompt
 from recipeboxer.storage.cache import FingerprintCache
 from recipeboxer.vision.heuristics import hex_to_lab, rgb_to_lab
-from recipeboxer.vision.preprocessing import extract_paper_color_palette
+from recipeboxer.vision.preprocessing import (
+    extract_paper_color_palette,
+    normalize_exif_orientation_bytes,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -472,12 +476,35 @@ class GeminiVisualExtractor:
             fp.sha256_hash = image_sha256
         return fp
 
+    @staticmethod
+    def _extract_capture_meta(card_input: Any) -> Optional[CaptureMeta]:
+        """Extracts a defensive copy of CaptureMeta from a ScannedCard-like input if present."""
+        meta = getattr(card_input, "capture_meta", None)
+        if meta is None:
+            meta = getattr(card_input, "capture", None)
+        if isinstance(meta, CaptureMeta):
+            return meta.model_copy()
+        if meta is not None and hasattr(meta, "model_dump"):
+            try:
+                return CaptureMeta.model_validate(meta.model_dump())
+            except Exception:
+                return None
+        return None
+
+    @staticmethod
+    def _attach_capture_meta(fp: VisualFingerprint, capture_meta: Optional[CaptureMeta]) -> VisualFingerprint:
+        """Attaches current scan's CaptureMeta onto a VisualFingerprint without mutating cache keys."""
+        if capture_meta is not None:
+            fp.capture = capture_meta.model_copy()
+        return fp
+
     def put_cached_fingerprint(self, fp: VisualFingerprint) -> None:
         """Persists a fingerprint in FingerprintCache keyed by compound cache key."""
         if self.cache is None:
             return
         cache_key = self.compute_cache_key(fp.sha256_hash)
-        fp_to_cache = fp.model_copy(update={"sha256_hash": cache_key})
+        # Strip transient per-run capture_meta from cached entry; live scan attaches current capture_meta on hit
+        fp_to_cache = fp.model_copy(update={"sha256_hash": cache_key, "capture": None})
         self.cache.put(fp_to_cache)
 
     async def __call__(self, card_input: Union[ScannedCard, Path, str, bytes, Image.Image]) -> VisualFingerprint:
@@ -500,10 +527,11 @@ class GeminiVisualExtractor:
         Returns:
             VisualFingerprint object.
         """
-        # Resolve image bytes, path, and ID
+        # Resolve image bytes, path, ID, and optional capture_meta (sha256_hash stays on raw original bytes)
         image_bytes, image_path_str, resolved_id, resolved_hash = self._resolve_card_input(
             card_input, sha256_hash, card_id
         )
+        capture_meta = self._extract_capture_meta(card_input)
 
         # 0. Check cache if available
         if self.cache is not None:
@@ -512,7 +540,7 @@ class GeminiVisualExtractor:
                 cached_fp.card_id = resolved_id
                 cached_fp.image_path = image_path_str
                 cached_fp.sha256_hash = resolved_hash
-                return cached_fp
+                return self._attach_capture_meta(cached_fp, capture_meta)
 
         # 1. Single path: injected llm_client or create_llm_client(self.settings)
         active_llm = self._resolve_active_client()
@@ -523,10 +551,10 @@ class GeminiVisualExtractor:
             )
             if self.cache is not None and not fp.degraded:
                 self.put_cached_fingerprint(fp)
-            return fp
+            return self._attach_capture_meta(fp, capture_meta)
 
         # 2. Offline degraded fallback per WP-G1 contract (no client available)
-        return self._extract_offline_fingerprint(
+        fp = self._extract_offline_fingerprint(
             image_bytes,
             resolved_id,
             image_path_str,
@@ -534,6 +562,7 @@ class GeminiVisualExtractor:
             degraded=True,
             degraded_reason="Offline pixel-only analysis (no API key configured)",
         )
+        return self._attach_capture_meta(fp, capture_meta)
 
     def _resolve_active_client(self, client: Optional[LLMClient] = None) -> Optional[LLMClient]:
         """Resolves the active LLMClient from override, instance, settings, or API key."""
@@ -556,7 +585,8 @@ class GeminiVisualExtractor:
             TextPart(text="Analyze the provided recipe card image and extract a complete visual fingerprint."),
         ]
         if image_bytes:
-            parts.append(ImagePart(data=image_bytes, label="recipe_card_image"))
+            oriented_bytes = normalize_exif_orientation_bytes(image_bytes, jpeg_quality=92)
+            parts.append(ImagePart(data=oriented_bytes, label="recipe_card_image"))
         return LLMRequest(
             stage=LLMStage.FINGERPRINT,
             model=model,
@@ -646,7 +676,7 @@ class GeminiVisualExtractor:
         if cache is None or fp.degraded:
             return
         cache_key = self.compute_cache_key(fp.sha256_hash)
-        cache.put(fp.model_copy(update={"sha256_hash": cache_key}))
+        cache.put(fp.model_copy(update={"sha256_hash": cache_key, "capture": None}))
 
     async def extract_batch(
         self,
@@ -674,9 +704,10 @@ class GeminiVisualExtractor:
             out: List[VisualFingerprint] = []
             for card in cards:
                 image_bytes, image_path_str, resolved_id, resolved_hash = self._resolve_card_input(card)
+                capture_meta = self._extract_capture_meta(card)
                 cached_fp = self._get_from_cache(eff_cache, resolved_hash, image_path_str, resolved_id)
                 if cached_fp is not None:
-                    out.append(cached_fp)
+                    out.append(self._attach_capture_meta(cached_fp, capture_meta))
                     continue
                 if active_llm is not None:
                     fp = await self._call_llm_client_fingerprint(
@@ -692,18 +723,19 @@ class GeminiVisualExtractor:
                         degraded=True,
                         degraded_reason="Offline pixel-only analysis (no API key configured)",
                     )
-                out.append(fp)
+                out.append(self._attach_capture_meta(fp, capture_meta))
             return out
 
         results: List[Optional[VisualFingerprint]] = [None] * len(cards)
-        uncached: List[Tuple[int, bytes, str, str, str]] = []
+        uncached: List[Tuple[int, bytes, str, str, str, Optional[CaptureMeta]]] = []
         for idx, card in enumerate(cards):
             image_bytes, image_path_str, resolved_id, resolved_hash = self._resolve_card_input(card)
+            capture_meta = self._extract_capture_meta(card)
             cached_fp = self._get_from_cache(eff_cache, resolved_hash, image_path_str, resolved_id)
             if cached_fp is not None:
-                results[idx] = cached_fp
+                results[idx] = self._attach_capture_meta(cached_fp, capture_meta)
             else:
-                uncached.append((idx, image_bytes, image_path_str, resolved_id, resolved_hash))
+                uncached.append((idx, image_bytes, image_path_str, resolved_id, resolved_hash, capture_meta))
 
         if not uncached:
             return [fp for fp in results if fp is not None]
@@ -722,10 +754,10 @@ class GeminiVisualExtractor:
                 card_ids=card_ids,
             )
 
-        for (idx, _img_bytes, image_path_str, resolved_id, resolved_hash), resp in zip(uncached, resps):
+        for (idx, _img_bytes, image_path_str, resolved_id, resolved_hash, capture_meta), resp in zip(uncached, resps):
             fp = self._parse_fingerprint_response(resp, resolved_id, image_path_str, resolved_hash)
             self._put_to_cache(eff_cache, fp)
-            results[idx] = fp
+            results[idx] = self._attach_capture_meta(fp, capture_meta)
 
         return [fp for fp in results if fp is not None]
 
@@ -739,7 +771,8 @@ class GeminiVisualExtractor:
         image_bytes, image_path_str, resolved_id, resolved_hash = self._resolve_card_input(
             card_input, sha256_hash, card_id
         )
-        return self._extract_offline_fingerprint(
+        capture_meta = self._extract_capture_meta(card_input)
+        fp = self._extract_offline_fingerprint(
             image_bytes,
             resolved_id,
             image_path_str,
@@ -747,6 +780,7 @@ class GeminiVisualExtractor:
             degraded=True,
             degraded_reason="Synchronous offline pixel-only extraction",
         )
+        return self._attach_capture_meta(fp, capture_meta)
 
     def _resolve_card_input(
         self,
@@ -826,10 +860,10 @@ class GeminiVisualExtractor:
         if len(image_bytes) == 0 or b"CORRUPT" in image_bytes:
             raise ValueError(f"Corrupted or empty image data for {card_id}")
 
-        # Decode image with Pillow
+        # Decode image with Pillow (applying EXIF orientation so offline analysis sees upright pixels)
         try:
             with Image.open(io.BytesIO(image_bytes)) as img:
-                img_rgb = img.convert("RGB")
+                img_rgb = ImageOps.exif_transpose(img).convert("RGB")
         except Exception as exc:
             raise ValueError(f"Cannot decode image data for {card_id}: {exc}")
 
