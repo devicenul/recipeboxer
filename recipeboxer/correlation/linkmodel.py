@@ -28,6 +28,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from recipeboxer.correlation.content import starts_with_incoming_continuation
 from recipeboxer.models.correlation import PairEvidence
 from recipeboxer.models.domain import VisualFingerprint
 
@@ -130,6 +131,8 @@ def _title_header_overlap(fa: VisualFingerprint, fb: VisualFingerprint) -> float
 def _titles_conflict(fa: VisualFingerprint, fb: VisualFingerprint) -> float:
     """1.0 when both faces carry distinct full titles (two different recipe starts)."""
     if not (fa.visible_title and fb.visible_title):
+        return 0.0
+    if starts_with_incoming_continuation(fb):
         return 0.0
     ta, tb = _title_tokens(fa), _title_tokens(fb)
     if not ta or not tb:

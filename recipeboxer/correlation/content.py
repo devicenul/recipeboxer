@@ -521,6 +521,50 @@ def _compute_step_continuity(
     )
 
 
+_TITLE_HEAD_STOP: Set[str] = {
+    "the", "and", "with", "for", "of", "a", "an", "to", "make", "how",
+    "receipt", "recipe", "another", "way", "my", "our", "best", "old",
+    "easy", "quick", "s", "in", "on", "or", "it", "very", "good",
+}
+
+
+def starts_with_incoming_continuation(fp: VisualFingerprint) -> bool:
+    """True when a face starts mid-recipe rather than with a top-of-page title.
+
+    Fires when ``text_cut_off_start`` is True, OR when ``contains_multiple_recipes`` is True
+    and the face's ``visible_title`` does not appear on its opening line (``first_lines[:1]`` /
+    ``boundary_text.first_line``, checked via >=50% non-stopword token overlap matching
+    ``guards.py:starts_new_recipe``).
+    """
+    if getattr(fp, "text_cut_off_start", None) is True:
+        return True
+    if getattr(fp, "contains_multiple_recipes", False) is not True:
+        return False
+    title = (getattr(fp, "visible_title", None) or "").strip()
+    if not title:
+        return False
+
+    first: List[str] = list(getattr(fp, "first_lines", None) or [])[:1]
+    bt = getattr(fp, "boundary_text", None)
+    if bt is not None and getattr(bt, "first_line", None):
+        first.append(bt.first_line)
+    head = " ".join(str(ln) for ln in first if ln and str(ln).strip()).lower()
+    if not head:
+        return False
+
+    title_words = re.findall(r"[a-z0-9]+", title.lower())
+    t_tokens = {w for w in title_words if len(w) > 2 and w not in _TITLE_HEAD_STOP}
+    if not t_tokens:
+        t_tokens = {w for w in title_words if w}
+    if not t_tokens:
+        return False
+
+    head_words = set(re.findall(r"[a-z0-9]+", head))
+    if not head_words:
+        return False
+    return (len(t_tokens & head_words) / len(t_tokens)) < 0.5
+
+
 def _compute_title_position(
     fp_a: VisualFingerprint,
     fp_b: VisualFingerprint,
@@ -561,6 +605,13 @@ def _compute_title_position(
                 log_lr=None,
                 note=f"Matching titles across cards: '{title_a}' and '{title_b}'",
             )
+        if starts_with_incoming_continuation(fp_b):
+            return FeatureEvidence(
+                name="title_position",
+                raw=0.85,
+                log_lr=None,
+                note=f"Following card B starts mid-recipe continuation before title '{title_b}'",
+            )
         # Title clash: two distinct recipe titles indicate separate recipes
         return FeatureEvidence(
             name="title_position",
@@ -575,6 +626,13 @@ def _compute_title_position(
                 raw=0.95,
                 log_lr=None,
                 note=f"Following card B has continuation title ('{title_b}') after untitled card A",
+            )
+        if starts_with_incoming_continuation(fp_b):
+            return FeatureEvidence(
+                name="title_position",
+                raw=0.85,
+                log_lr=None,
+                note=f"Following card B starts mid-recipe continuation before title '{title_b}'",
             )
         # Reverse order: title appears on back card B instead of front card A
         return FeatureEvidence(

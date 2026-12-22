@@ -25,7 +25,7 @@ from recipeboxer.correlation.engine import (
 )
 from recipeboxer.correlation.background import DeckBackground
 from recipeboxer.correlation.calibration import DEFAULT_CALIBRATION_PATH, LinkCalibrator
-from recipeboxer.correlation.content import completeness_prior
+from recipeboxer.correlation.content import completeness_prior, starts_with_incoming_continuation
 from recipeboxer.correlation.evidence import compute_raw_features
 from recipeboxer.correlation.guards import is_likely_reject
 from recipeboxer.correlation.optimizer import PairingOptimizer, path_cover
@@ -207,23 +207,35 @@ def _looks_like_incoming_continuation(
     reg: CardRegion,
     fp: Optional[VisualFingerprint],
     prev_last_reg: Optional[CardRegion],
+    prev_title: Optional[str] = None,
 ) -> bool:
     """True when the first region on a multi-recipe face looks like a continuation from the prior card."""
-    if getattr(fp, "text_cut_off_start", False) is True:
-        return True
     label_raw = getattr(reg, "label", None)
     label_clean = str(label_raw).strip() if label_raw else ""
     if not label_clean:
         return True
     label_low = label_clean.lower()
-    if any(cue in label_low for cue in ("cont", "continued", "part 2", "page 2")):
+    if any(cue in label_low for cue in ("cont", "continued", "part 2", "page 2", "part 3", "page 3")):
         return True
-    prev_label_raw = getattr(prev_last_reg, "label", None) if prev_last_reg is not None else None
+    prev_label_raw = getattr(prev_last_reg, "label", None) if prev_last_reg is not None else prev_title
     prev_label = str(prev_label_raw).strip().lower() if prev_label_raw else ""
     if prev_label and (label_low == prev_label or label_low in prev_label or prev_label in label_low):
         return True
-    raw_titles = getattr(fp, "visible_titles", None) or []
+
+    raw_titles = list(getattr(fp, "visible_titles", None) or [])
+    if getattr(fp, "visible_title", None):
+        raw_titles.append(fp.visible_title)
     visible_set = {str(t).strip().lower() for t in raw_titles if str(t or "").strip()}
+    bbox = getattr(reg, "bbox", None)
+    ymin = float(bbox[0]) if (bbox is not None and len(bbox) == 4) else 0.0
+
+    # If regs[0] is a separate titled recipe starting below a top margin (ymin >= 0.08),
+    # it is NOT the incoming continuation itself (the top continuation strip was omitted).
+    if visible_set and label_low in visible_set and ymin >= 0.08:
+        return False
+
+    if getattr(fp, "text_cut_off_start", False) is True:
+        return True
     if visible_set and label_low not in visible_set:
         return True
     return False
@@ -288,36 +300,91 @@ def build_auto_approvals(
                 )
                 continue
 
-            chain_regions: List[CardRegion] = []
+            # Decompose chain into distinct multi-card recipe spans split at every multi-recipe page.
+            emitted_segments: List[Tuple[List[str], List[CardRegion]]] = []
             consumed_by_cid: Dict[str, set[int]] = {cid: set() for cid in cids}
-            chain_cids_seen: set[str] = set()
+            seg_cids: List[str] = []
+            seg_regions: List[CardRegion] = []
+            seg_last_reg: Optional[CardRegion] = None
+            seg_label: Optional[str] = None
+
             for i, cid in enumerate(cids):
+                fp = fingerprints.get(cid)
                 regs = bbox_regions_by_cid[cid]
                 if len(regs) < 2:
+                    seg_cids.append(cid)
+                    if not seg_label:
+                        vt = (getattr(fp, "visible_title", None) or "").strip()
+                        if vt:
+                            seg_label = vt
+                    seg_last_reg = None
                     continue
-                if i > 0:
-                    prev_regs = bbox_regions_by_cid.get(cids[i - 1], [])
-                    prev_last = prev_regs[-1] if len(prev_regs) >= 2 else None
-                    if (
-                        _looks_like_incoming_continuation(regs[0], fingerprints.get(cid), prev_last)
-                        and cid not in chain_cids_seen
-                    ):
-                        chain_regions.append(regs[0])
-                        chain_cids_seen.add(cid)
-                        consumed_by_cid[cid].add(0)
-                if i < len(cids) - 1 and cid not in chain_cids_seen:
-                    chain_regions.append(regs[-1])
-                    chain_cids_seen.add(cid)
-                    consumed_by_cid[cid].add(len(regs) - 1)
 
-            approvals.append(
-                CardPairApproval(
-                    proposal_id=p.proposal_id,
-                    card_ids=cids,
-                    decision=HITLDecision.APPROVE,
-                    regions=chain_regions,
+                # Multi-recipe page: close any active incoming segment first.
+                if seg_cids:
+                    seg_cids.append(cid)
+                    first_reg = regs[0]
+                    if _looks_like_incoming_continuation(first_reg, fp, seg_last_reg, prev_title=seg_label):
+                        seg_regions.append(first_reg)
+                        consumed_by_cid[cid].add(0)
+                    elif (
+                        fp is not None
+                        and starts_with_incoming_continuation(fp)
+                        and first_reg.bbox is not None
+                        and float(first_reg.bbox[0]) >= 0.08
+                    ):
+                        # Synthesize a non-overlapping top-strip continuation region without consuming regs[0].
+                        top_ymax = min(1.0, round(float(first_reg.bbox[0]) + 0.01, 6))
+                        synth_label = (
+                            (getattr(seg_last_reg, "label", None) or "").strip()
+                            or (seg_label or "").strip()
+                            or "Continuation"
+                        )
+                        existing_rids = {r.region_id for r in regs}
+                        synth_rid = f"{cid}_top_cont"
+                        suffix = 2
+                        while synth_rid in existing_rids:
+                            synth_rid = f"{cid}_top_cont_{suffix}"
+                            suffix += 1
+                        seg_regions.append(
+                            CardRegion(
+                                region_id=synth_rid,
+                                parent_card_id=cid,
+                                bbox=(0.0, 0.0, top_ymax, 1.0),
+                                label=synth_label,
+                            )
+                        )
+                    # Otherwise: whole-card fallback for cid (no region attached, regs[0] remains unconsumed).
+                    emitted_segments.append((seg_cids, seg_regions))
+                    seg_cids = []
+                    seg_regions = []
+                    seg_last_reg = None
+                    seg_label = None
+
+                # If there is a following card, start a new outgoing segment from this page's bottom region.
+                if i < len(cids) - 1:
+                    last_idx = len(regs) - 1
+                    last_reg = regs[last_idx]
+                    seg_cids = [cid]
+                    seg_regions = [last_reg]
+                    seg_last_reg = last_reg
+                    seg_label = (getattr(last_reg, "label", None) or "").strip() or None
+                    consumed_by_cid[cid].add(last_idx)
+
+            if seg_cids:
+                emitted_segments.append((seg_cids, seg_regions))
+
+            for s_idx, (s_cids, s_regs) in enumerate(emitted_segments):
+                seg_prop_id = p.proposal_id if len(emitted_segments) == 1 else f"{p.proposal_id}_seg_{s_idx + 1}"
+                approvals.append(
+                    CardPairApproval(
+                        proposal_id=seg_prop_id,
+                        card_ids=s_cids,
+                        decision=HITLDecision.APPROVE,
+                        regions=s_regs,
+                    )
                 )
-            )
+
             for cid in cids:
                 regs = bbox_regions_by_cid[cid]
                 if len(regs) < 2:
