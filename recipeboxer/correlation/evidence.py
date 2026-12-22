@@ -12,13 +12,71 @@ Computes raw pairwise features and evaluates collection-relative likelihood rati
 
 from __future__ import annotations
 
+from collections import OrderedDict
+import hashlib
+import io
 import math
-from typing import Any, List, Optional, Protocol, Union
+import threading
+from typing import Any, List, Optional, Protocol, Set, Union
+
+import numpy as np
+from PIL import Image
 
 from recipeboxer.ingestion.capture import capture_gap_seconds
 from recipeboxer.models.correlation import FeatureEvidence, PairEvidence
 from recipeboxer.models.domain import VisualFingerprint
 from recipeboxer.vision.heuristics import calculate_ruling_similarity, calculate_sequential_header_score
+
+
+_GRAYSCALE_CACHE_MAXSIZE = 2048
+_GRAYSCALE_CACHE: OrderedDict[str, bool] = OrderedDict()
+_GRAYSCALE_CACHE_LOCK = threading.Lock()
+
+
+def is_grayscale_image_bytes(raw_bytes: bytes) -> bool:
+    """Fast, bounded-LRU check for whether raw image bytes represent a grayscale scan.
+
+    Keyed by SHA-256 of ``raw_bytes``. Returns True if the image mode is inherently
+    grayscale (``L``, ``LA``, ``1``) or if an RGB copy downsampled to ``<= 160px``
+    has 95th-percentile max inter-channel difference ``<= 2.0``.
+    """
+    if not raw_bytes or not isinstance(raw_bytes, (bytes, bytearray)):
+        return False
+
+    key = hashlib.sha256(raw_bytes).hexdigest()
+    with _GRAYSCALE_CACHE_LOCK:
+        cached = _GRAYSCALE_CACHE.get(key)
+        if cached is not None:
+            _GRAYSCALE_CACHE.move_to_end(key)
+            return cached
+
+    result = False
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as im:
+            if im.mode in ("L", "LA", "1"):
+                result = True
+            else:
+                rgb = im.convert("RGB")
+                if max(rgb.size) > 160:
+                    resampling = getattr(Image, "Resampling", Image)
+                    rgb.thumbnail((160, 160), resampling.BILINEAR)
+                arr = np.asarray(rgb, dtype=np.int16)
+                if arr.ndim == 3 and arr.shape[2] >= 3 and arr.size > 0:
+                    r = arr[:, :, 0]
+                    g = arr[:, :, 1]
+                    b = arr[:, :, 2]
+                    chroma = np.maximum(np.abs(r - g), np.maximum(np.abs(g - b), np.abs(r - b)))
+                    result = bool(float(np.percentile(chroma, 95)) <= 2.0)
+    except Exception:
+        result = False
+
+    with _GRAYSCALE_CACHE_LOCK:
+        _GRAYSCALE_CACHE[key] = result
+        _GRAYSCALE_CACHE.move_to_end(key)
+        if len(_GRAYSCALE_CACHE) > _GRAYSCALE_CACHE_MAXSIZE:
+            _GRAYSCALE_CACHE.popitem(last=False)
+
+    return result
 
 
 class ImageProvider(Protocol):
@@ -28,8 +86,19 @@ class ImageProvider(Protocol):
         ...
 
 
-def _compute_paper_lab_distance(a: VisualFingerprint, b: VisualFingerprint) -> Optional[float]:
-    """Computes Euclidean Delta E distance in CIE L*a*b* space."""
+def _compute_paper_lab_distance(
+    a: VisualFingerprint,
+    b: VisualFingerprint,
+    *,
+    a_is_grayscale: bool = False,
+    b_is_grayscale: bool = False,
+) -> Optional[float]:
+    """Computes Euclidean Delta E distance in CIE L*a*b* space.
+
+    When exactly one face is grayscale (``a_is_grayscale ^ b_is_grayscale``),
+    chromaticity ``(a*, b*)`` is unobservable on the grayscale face, so this
+    returns luminance-only distance ``|L_a - L_b|``.
+    """
     lab_a = None
     if a.pixel and a.pixel.paper_lab:
         lab_a = a.pixel.paper_lab
@@ -45,17 +114,48 @@ def _compute_paper_lab_distance(a: VisualFingerprint, b: VisualFingerprint) -> O
     if lab_a is None or lab_b is None:
         return None
 
+    if bool(a_is_grayscale) ^ bool(b_is_grayscale):
+        return round(abs(float(lab_a[0]) - float(lab_b[0])), 4)
+
     delta_e = math.sqrt(sum((x - y) ** 2 for x, y in zip(lab_a, lab_b)))
     return round(delta_e, 4)
 
 
+def _ruling_info_is_unruled(ruling_info: Any) -> bool:
+    """Returns True when a PaperRulingInfo object indicates an unruled/blank face."""
+    if ruling_info is None:
+        return False
+    if getattr(ruling_info, "has_ruling", None) is False:
+        return True
+    r_type_raw = getattr(ruling_info, "ruling_type", None)
+    r_type = str(getattr(r_type_raw, "value", r_type_raw) or "").strip().upper()
+    if r_type.startswith("PAPERRULINGTYPE."):
+        r_type = r_type.split(".", 1)[1]
+    return r_type in ("UNRULED_BLANK", "NONE", "BLANK", "")
+
+
 def _compute_ruling_match(a: VisualFingerprint, b: VisualFingerprint) -> Optional[float]:
-    """Computes ruling kind and line spacing match score in [0.0, 1.0]."""
+    """Computes ruling kind and line spacing match score in [0.0, 1.0].
+
+    Returns None (uninformative/neutral) for the common index-card case where a
+    ruled front is paired with an unruled back face.
+    """
+    a_is_front = getattr(a, "looks_like_back", False) is not True
+    role_b_obj = getattr(b, "role", None)
+    role_b_str = str(getattr(role_b_obj, "value", role_b_obj) or "").upper()
+    b_is_back = (
+        getattr(b, "looks_like_back", False) is True
+        or "CONTINUATION" in role_b_str
+        or "BACK" in role_b_str
+    )
+
     if a.pixel and b.pixel:
         kind_a = a.pixel.ruling_kind
         kind_b = b.pixel.ruling_kind
         if kind_a is not None and kind_b is not None:
             if kind_a != kind_b:
+                if a_is_front and b_is_back and kind_a != "none" and kind_b == "none":
+                    return None
                 return 0.0
             if kind_a == "none":
                 return 1.0
@@ -67,6 +167,10 @@ def _compute_ruling_match(a: VisualFingerprint, b: VisualFingerprint) -> Optiona
             return 0.90
 
     if a.ruling and b.ruling:
+        a_has_ruling = not _ruling_info_is_unruled(a.ruling)
+        b_is_unruled = _ruling_info_is_unruled(b.ruling)
+        if a_is_front and b_is_back and a_has_ruling and b_is_unruled:
+            return None
         return calculate_ruling_similarity(a.ruling, b.ruling)
 
     return None
@@ -136,6 +240,7 @@ def compute_raw_features(
     *,
     images: Optional[ImageProvider] = None,
     deck_idf: Optional[dict] = None,
+    grayscale_ids: Optional[Set[str]] = None,
 ) -> List[FeatureEvidence]:
     """Extracts raw pairwise features between candidate preceding card A and card B.
 
@@ -143,18 +248,51 @@ def compute_raw_features(
         a: Preceding card visual fingerprint.
         b: Succeeding card visual fingerprint.
         images: Optional image provider for physical wear/bleed-through analysis.
+        deck_idf: Optional collection-relative token IDF weights.
+        grayscale_ids: Optional precomputed set of card_ids whose scans are grayscale.
 
     Returns:
         List of FeatureEvidence instances with populated `raw` and `log_lr=None`.
     """
     features: List[FeatureEvidence] = []
 
+    bytes_a: Optional[bytes] = None
+    bytes_b: Optional[bytes] = None
+    if images is not None:
+        try:
+            bytes_a = images.get(a.card_id)
+        except Exception:
+            bytes_a = None
+        try:
+            bytes_b = images.get(b.card_id)
+        except Exception:
+            bytes_b = None
+
+    if grayscale_ids is not None:
+        a_gray = getattr(a, "card_id", None) in grayscale_ids
+        b_gray = getattr(b, "card_id", None) in grayscale_ids
+    elif images is not None:
+        a_gray = is_grayscale_image_bytes(bytes_a) if bytes_a else False
+        b_gray = is_grayscale_image_bytes(bytes_b) if bytes_b else False
+    else:
+        a_gray = False
+        b_gray = False
+
     # 1. Pixel substrate features
     features.append(FeatureEvidence(
         name="paper_lab",
-        raw=_compute_paper_lab_distance(a, b),
+        raw=_compute_paper_lab_distance(
+            a,
+            b,
+            a_is_grayscale=a_gray,
+            b_is_grayscale=b_gray,
+        ),
         weight=1.0,
-        note="paper LAB Euclidean distance Delta E",
+        note=(
+            "paper LAB luminance-only distance |L_a - L_b| (mixed color/grayscale)"
+            if (a_gray ^ b_gray)
+            else "paper LAB Euclidean distance Delta E"
+        ),
     ))
     features.append(FeatureEvidence(
         name="ruling",
@@ -194,19 +332,16 @@ def compute_raw_features(
     raw_mirrored_wear: Optional[float] = None
     raw_outline: Optional[float] = None
 
-    if images is not None:
+    if bytes_a and bytes_b:
         try:
-            bytes_a = images.get(a.card_id)
-            bytes_b = images.get(b.card_id)
-            if bytes_a and bytes_b:
-                from recipeboxer.vision.physical_pairing import (
-                    mirrored_wear_score,
-                    outline_match_score,
-                    show_through_score,
-                )
-                raw_show_through = show_through_score(bytes_a, bytes_b)
-                raw_mirrored_wear = mirrored_wear_score(bytes_a, bytes_b)
-                raw_outline = outline_match_score(bytes_a, bytes_b)
+            from recipeboxer.vision.physical_pairing import (
+                mirrored_wear_score,
+                outline_match_score,
+                show_through_score,
+            )
+            raw_show_through = show_through_score(bytes_a, bytes_b)
+            raw_mirrored_wear = mirrored_wear_score(bytes_a, bytes_b)
+            raw_outline = outline_match_score(bytes_a, bytes_b)
         except Exception:
             pass
 
@@ -262,6 +397,7 @@ def pair_evidence(
     background: Any,
     *,
     images: Optional[ImageProvider] = None,
+    grayscale_ids: Optional[Set[str]] = None,
 ) -> PairEvidence:
     """Computes directed pairwise correlation evidence between card A and card B.
 
@@ -272,6 +408,7 @@ def pair_evidence(
         b: Succeeding candidate card.
         background: DeckBackground model fitted on this collection.
         images: Optional image provider for physical show-through and wear extraction.
+        grayscale_ids: Optional precomputed set of card_ids whose scans are grayscale.
 
     Returns:
         PairEvidence model with total_log_lr and collection-relative feature log_lrs.
@@ -280,16 +417,24 @@ def pair_evidence(
     card_id_b = getattr(b, "card_id", str(b))
 
     deck_idf = getattr(background, "deck_idf", None) if background is not None else None
+    raw_kwargs: dict[str, Any] = {"images": images}
     if deck_idf:
+        raw_kwargs["deck_idf"] = deck_idf
+    if grayscale_ids is not None:
+        raw_kwargs["grayscale_ids"] = grayscale_ids
+
+    while True:
         try:
-            raw_features = compute_raw_features(a, b, images=images, deck_idf=deck_idf)
+            raw_features = compute_raw_features(a, b, **raw_kwargs)
+            break
         except TypeError as exc:
-            if "deck_idf" in str(exc):
-                raw_features = compute_raw_features(a, b, images=images)
+            msg = str(exc)
+            if "grayscale_ids" in msg and "grayscale_ids" in raw_kwargs:
+                raw_kwargs.pop("grayscale_ids")
+            elif "deck_idf" in msg and "deck_idf" in raw_kwargs:
+                raw_kwargs.pop("deck_idf")
             else:
                 raise
-    else:
-        raw_features = compute_raw_features(a, b, images=images)
 
     evaluated_features: List[FeatureEvidence] = []
     content_evidence_used = False
