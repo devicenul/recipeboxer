@@ -66,9 +66,9 @@ addopts = "-v --tb=short"
 | `ScriptedLLMClient` | `LLMClient` | Deterministic test double returning queued `LLMResponse` objects keyed strictly by call order or explicit test map (supports `generate()` and `generate_batch()`). |
 | `mock_gemini_client` | `MockGeminiClient` | Offline simulator for Gemini 4 (`gemini-4-hydrogen` / `gemini-4-neon`) pipeline contract tests. |
 | `synthetic_card_deck` | `List[ScannedCard]` | Standard synthetic test card collection (two-sided pairs, bleed-through stains, standalones, dividers). |
-| `sample_card_corpus` | `List[ScannedCard]` | Tier T0 training/fixture scans in `tests/fixtures/sample_cards/` (behavioral tests only—never quality claims). |
-| `test_cache` | `FingerprintCache` | Isolated temporary SQLite WAL fingerprint cache per test. |
-| `session_store` | `SessionStore` | Isolated temporary SQLite WAL relational store (`sessions`, `session_cards`, `session_proposals`, `session_recipes`, `batch_jobs`). |
+| `sample_card_corpus` | `List[ScannedCard]` | Tier T0 training/fixture scans loaded via `tests/fixtures/loader.py` (`tests/fixtures/sample_cards/`, behavioral tests only—never quality claims). |
+| `test_cache` | `FingerprintCache` | Isolated temporary SQLite WAL fingerprint cache per test (`tests/conftest.py`). |
+| `SessionStore` | `SessionStore` | Isolated temporary SQLite WAL relational store (`sessions`, `session_cards`, `session_proposals`, `session_recipes`, `batch_jobs`) instantiated per test with `tmp_path`. |
 | `create_test_fastapi_app` | Helper | Factory producing an isolated FastAPI ASGI app instance for route/SSE tests. |
 | `async_client` | `httpx.AsyncClient` | ASGI test client for asynchronous HTTP and SSE endpoint testing. |
 
@@ -121,8 +121,8 @@ def test_plan_to_eat_csv_multiline_escaping():
                     IngredientLine(original_text="1 tsp yeast", quantity="1", unit="tsp", item="yeast"),
                 ],
                 steps=[
-                    Step(number=1, original_text="Mix dough"),
-                    Step(number=2, original_text="Let rise and bake at 375F"),
+                    Step(original_text="Mix dough"),
+                    Step(original_text="Let rise and bake at 375F"),
                 ],
             )
         ],
@@ -285,13 +285,14 @@ def test_apple_crisp_pairing_and_extraction_BAD():
 # 2. Injects a scripted LLM double keyed strictly by call order.
 # 3. Asserts GroupingEngine / path_cover algorithmic behavior, NOT corpus accuracy.
 import pytest
+from recipeboxer.ai.replay import ScriptedLLMClient
 from recipeboxer.correlation.engine import FileImageProvider, GroupingEngine
 from recipeboxer.correlation.semantic import SetVerifier
 from recipeboxer.models.domain import VisualFingerprint
 
 
 @pytest.mark.asyncio
-async def test_grouping_engine_chains_verified_pair_GOOD(scripted_llm_client):
+async def test_grouping_engine_chains_verified_pair_GOOD():
     fp_a = VisualFingerprint(
         card_id="c_01a8f9e2",
         image_path="/tmp/c_01a8f9e2.jpg",
@@ -311,11 +312,12 @@ async def test_grouping_engine_chains_verified_pair_GOOD(scripted_llm_client):
         text_cut_off_start=True,
     )
 
-    engine = GroupingEngine(set_verifier=SetVerifier(llm_client=scripted_llm_client))
+    scripted_client = ScriptedLLMClient(responses=[])
+    engine = GroupingEngine(set_verifier=SetVerifier(llm_client=scripted_client))
     result = await engine.group(
         [fp_a, fp_b],
         images=FileImageProvider({}),
-        llm_client=scripted_llm_client,
+        llm_client=scripted_client,
     )
 
     # Assert structural contract: every input card is accounted for cleanly

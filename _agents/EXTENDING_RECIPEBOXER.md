@@ -246,8 +246,8 @@ RecipeBoxer ships **9 built-in exporters** in `recipeboxer/exporter/`: `plan_to_
 All exporters consume Schema v2 `Recipe` (`RecipeSchema` is kept as a backward-compatible alias):
 - Structured sections: `recipe.sections: List[RecipeSection]` where each section has `name: Optional[str]`, `ingredients: List[IngredientLine]`, and `steps: List[Step]`.
 - `IngredientLine`: `original_text`, `normalized_text`, `quantity`, `normalized_quantity`, `unit`, `normalized_unit`, `item`, `preparation`, `note`, `source_face`, `legibility`, `illegible_spans`.
-- `Step`: `number`, `original_text`, `normalized_text`, `source_face`, `legibility`, `illegible_spans`.
-- Provenance & metadata: `title`, `title_is_inferred`, `description`, `prep_time`, `cook_time`, `total_time`, `yield_value`, `tags`, `notes`, `source_card_ids`, `source_regions`, `provenance`, `warnings`.
+- `Step`: `original_text`, `text`, `normalized_text`, `confidence`, `source_face`, `legibility`, `illegible_spans`.
+- Provenance & metadata: `title`, `title_is_inferred`, `description`, `prep_time`, `cook_time`, `total_time`, `yield_value`, `tags`, `notes` (`List[TextSpan]`), `card_ids`, `card_regions`, `provenance`, `warnings`.
 
 ### 4.2 Implementing a Custom Exporter (Example: `YamlRecipeExporter`)
 
@@ -270,7 +270,7 @@ class YamlRecipeExporter:
     def _format_single(self, recipe: Recipe) -> str:
         lines: List[str] = [
             f"title: {json.dumps(recipe.title)}",
-            f"yield: {json.dumps(recipe.yield_value.raw if recipe.yield_value else '')}",
+            f"yield: {json.dumps(recipe.yield_value.original_text if recipe.yield_value else '')}",
             "sections:",
         ]
         for section in recipe.sections:
@@ -286,7 +286,7 @@ class YamlRecipeExporter:
         if recipe.notes:
             lines.append("notes:")
             for note in recipe.notes:
-                lines.append(f"  - {json.dumps(note)}")
+                lines.append(f"  - {json.dumps(note.text)}")
         return "\n".join(lines) + "\n"
 
     def export_to_string(self, recipes: Union[Recipe, List[Recipe]]) -> str:
@@ -308,7 +308,7 @@ class YamlRecipeExporter:
 
 ### 4.3 Registering Backend Route & Frontend Export Tab
 
-1. **Backend (`recipeboxer/api/routes.py`)**: Export via `GET` and `POST` `/api/export/<format>` (accepting optional `ExportCurationPayload` for custom ordering/grouping via `recipeboxer/exporter/curation.py`). If your format embeds images, use `recipeboxer/exporter/image_utils.py` to crop `recipe.source_regions` (`CardRegion` bboxes) cleanly.
+1. **Backend (`recipeboxer/api/routes.py`)**: Export via `GET` and `POST` `/api/export/<format>`, parsing curation options via `_extract_curation_params()` (`recipe_order`, `grouping_preset`, `include_section_dividers`, `include_toc`, `toc_title`) and delegating ordering/grouping to `recipeboxer/exporter/curation.py`. If your format embeds images, use `recipeboxer/exporter/image_utils.py` to crop `recipe.card_regions` (`CardRegion` bboxes) cleanly.
 2. **Frontend (`frontend/src/components/export/ExportDialog.tsx` & `frontend/src/utils/api.ts`)**: Add the format tile, preview component, and download handler, then add Vitest coverage in `frontend/tests/export.test.tsx` and rebuild via `cd frontend && npm run build`.
 
 ---

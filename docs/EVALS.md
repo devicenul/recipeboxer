@@ -279,7 +279,7 @@ The following table summarizes pipeline progression across all evaluated tiers. 
 | **HTTP Calls** | 759 | 195 | 1,086 | 225 | 224 | 117 |
 | **Total Spend (USD)** | n/a (no ledger) | $1.49 | $8.34 | $1.54 | n/a (no ledger) | $1.16 |
 
-The two right-hand columns were measured on the antique manuscript set, which is now the archived tier **T3A** (WP-T3A); they say nothing about the modern (1900s+) T3 tier, which has not been run yet.
+The two right-hand columns were measured on the antique manuscript set, which is now the archived tier **T3A** (WP-T3A); for subsequent modern (1900s+) T3 batch diagnostics, see §7.3 below.
 
 \* *In `honest_v0`, T3 reported ECE 0.0000 because pre-uplift code emitted no recipe confidences, which scored trivially before WP-RT3FIX introduced `confidence_coverage` and uncalibrated fallback tracking.*
 
