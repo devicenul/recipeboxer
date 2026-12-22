@@ -2,11 +2,12 @@
 
 A few small habits while photographing or scanning your recipe cards make a huge difference in how accurately RecipeBoxer pairs fronts with backs, groups multi-card recipes, and reads faded handwriting.
 
-You don't need studio gear or a paid scanning app—in fact, your phone's regular camera app works better than almost every document scanner on the market. This guide covers the universal ground rules first, then device-specific tips for Pixel, other Android phones, iPhones, and flatbed/sheetfed scanners, plus the safest ways to move photos onto your computer.
+You don't need studio gear or a paid scanning app—in fact, your phone's regular camera app works better than almost every document scanner on the market. This guide covers the universal ground rules first, then device-specific tips for Google Pixel, Samsung Galaxy, other Android phones, iPhones, and flatbed/sheetfed scanners, plus the safest ways to move photos onto your computer.
 
 - [Quick-Start Golden Rules](#quick-start-golden-rules)
-- [Google Pixel 11 Pro Fold](#google-pixel-11-pro-fold)
-- [Other Android Phones (Samsung Galaxy, OnePlus, etc.)](#other-android-phones-samsung-galaxy-oneplus-etc)
+- [Google Pixel Phones (Pixel 9-11 & Fold)](#google-pixel-phones-pixel-9-11--fold)
+- [Samsung Galaxy Phones](#samsung-galaxy-phones)
+- [Other Android Phones (OnePlus, Motorola, etc.)](#other-android-phones-oneplus-motorola-etc)
 - [iPhone](#iphone)
 - [Flatbed & Sheetfed Scanners](#flatbed--sheetfed-scanners)
 - [Getting Photos onto Your Computer Without Losing Timestamps](#getting-photos-onto-your-computer-without-losing-timestamps)
@@ -33,12 +34,12 @@ These apply whether you are shooting on a phone or scanning on a flatbed:
 
 ---
 
-## Google Pixel 11 Pro Fold
+## Google Pixel Phones (Pixel 9-11 & Fold)
 
-The Pixel 11 Pro Fold's upgraded 48 MP main camera and magnetic Pixelsnap back make it one of the nicest phones around for working through a recipe box.
+Modern Google Pixel phones (the Pixel 9, 10, and 11 families, including Pro and Pro Fold models) make working through a recipe box refreshingly straightforward. Pixel Camera shoots standard JPEG out of the box, has sharp main sensors, and includes an overhead alignment guide built right into the viewfinder.
 
 ### Best Lens & Zoom
-- **Index cards (3×5, 4×6, 5×7) → `2x` zoom on the main lens.** Using `2x` crops into the center of the main sensor, which keeps edges sharp, cuts down wide-angle distortion, lets you hold the phone comfortably higher (no phone shadow over the card), and stops the camera from jumping into Macro mode.
+- **Index cards (3×5, 4×6, 5×7) → `2x` zoom on the main lens.** Using `2x` crops into the center of the main sensor, which keeps edges sharp, cuts down wide-angle distortion, lets you hold the phone comfortably higher (no phone shadow over the card), and helps keep the camera from jumping into Macro mode. *(On the standard Pixel 10, `2x` is a standard digital crop rather than an optical-quality sensor crop—still fine for most cards, or step a touch closer at `1x` for tiny pencil notes.)*
 - **Full cookbook pages or large sheets → `1x` on the main lens.**
 - **Skip `0.5x` ultrawide and `5x` telephoto.** The ultrawide lens is softer and noisier indoors with curved edges, and the `5x` lens needs far too much height overhead and struggles in indoor light.
 
@@ -49,23 +50,28 @@ Pixel Camera saves standard **12 MP JPEG** by default (it does not shoot HEIC fo
 | :--- | :--- | :--- | :--- |
 | **Ultra HDR** | Settings > More settings > Advanced | **Off** | Stops per-shot HDR tone adjustments from shifting paper brightness between front and back. |
 | **Rich color in photos** | Settings > More settings | **Off** | Keeps standard sRGB color so aged paper tones stay consistent. |
-| **Macro Focus** | Camera quick settings | **Off** *(not Auto)* | Prevents surprise switches to the softer ultrawide lens when you move closer. |
+| **Macro Focus** | Camera quick settings | **Off** *(not Auto)* | Prevents surprise switches to a softer lens when you move closer to a card. |
 | **Camera scan suggestions** | Settings > More settings | **Off** | Hides the "Scan document" pop-up so you never accidentally trigger a cropped, bleached scan. |
 | **Top Shot / Motion Photos** | Camera quick settings | **Off** | Avoids extra video clips and prevents accidentally saving a lower-res burst frame. |
 | **Flash** | Camera quick settings | **Off** | Prevents shiny hot spots and washed-out pencil writing. |
-| **Camera Looks / Magic Capture** | Camera quick settings | **Off / Default** | Keeps rendering neutral and consistent from card to card. |
+| **Camera Looks** *(Pixel 11)* | Camera quick settings | **Default / Natural** | Keeps color and contrast neutral from card to card. |
 | **Framing hints** | Settings > More settings | **On** | Turns on the overhead alignment crosshairs—line up the two crosses to hold the phone dead flat. |
 | **Grid type** | Settings > More settings | **3×3 or 4×4** | Helps you keep the same framing and margin around every card. |
-| **RAW (DNG)** | Pro settings | **Off** | RecipeBoxer doesn't open RAW files, and standard 12 MP JPEG is faster and cleaner. |
+| **RAW (DNG) / 50 MP** *(Pro & Fold)* | Pro settings | **Off / 12 MP** | RecipeBoxer doesn't open RAW files, and standard 12 MP JPEG is faster and cleaner. |
 | **Save location** | Settings > More settings | **Off** *(optional)* | RecipeBoxer ignores GPS coordinates anyway. |
 
 > [!TIP]
-> **Keeping paper color steady:** Even with Pro controls on the Pixel 11 Pro Fold, Pixel Camera doesn't permanently lock auto white balance across shots. Consistent indirect lighting and flipping cards right away is the simplest way to keep front and back paper tones matching. *(If you're shooting on a fixed, brightly lit copy stand and really want locked white balance, the open-source **Open Camera** app with Camera2 enabled lets you lock white balance manually.)*
+> **Keeping paper color steady:** Even with Pro controls on Pixel Pro and Pro Fold models, Pixel Camera doesn't permanently lock auto white balance across shots. Consistent indirect lighting and flipping cards right away is the simplest way to keep front and back paper tones matching. *(If you're shooting on a fixed, brightly lit copy stand and really want locked white balance, the open-source **Open Camera** app with Camera2 enabled lets you lock white balance manually.)*
 
-### Stand vs. Handheld (Foldable Ergonomics)
-- **Best for a whole box — Folded on a Pixelsnap overhead stand:** Keep the phone **folded** and snap it straight onto a MagSafe or Qi2 magnetic overhead boom arm using the built-in Pixelsnap magnets. You avoid clamping the thin unfolded screen or hinge, the 6.5" cover screen faces right up at you as a viewfinder, and the main camera points straight down at the table. Pair with a cheap Bluetooth shutter remote (or the 3-second timer) so tapping the screen doesn't shake the arm.
-- **Best for quick handheld sessions — Unfolded 8" preview:** Open the phone to use the huge 8" inner screen as a viewfinder. It makes spotting out-of-focus cursive, glare, or cropped corners effortless before you tap the shutter.
-- *(Flex / Tabletop mode aims sideways rather than straight down, so it's only handy if you prop cards upright on a small easel.)*
+### Model & Generation Callouts (Pixel 9 → 11)
+
+| Model / Generation | What to know for recipe cards |
+| :--- | :--- |
+| **Pixel 9 series** *(9, 9 Pro, 9 Pro XL, 9 Pro Fold)* | **No built-in magnets**—add a MagSafe/Qi2 magnetic case (or use a spring clamp) for magnetic overhead stands. Standard Pixel 9 offers a clean `2x` optical-quality crop; Quick Share → AirDrop is supported via system update. |
+| **Pixel 10 & 11 series** *(all models, incl. Fold)* | **Built-in Pixelsnap (Qi2) magnets** snap directly onto MagSafe/Qi2 overhead boom arms (or through a magnetic case), and Quick Share → AirDrop is built in. On **Pixel 10 standard**, `2x` is a standard digital crop (`1x` is sharpest for tiny writing); **Pixel 11 standard** restores a `2x` optical-quality crop and adds *Camera Looks* (leave on Default/Natural). |
+| **Standard models** *(Pixel 9, 10, 11)* | Point-and-shoot only (no native Pro Controls menu), which keeps setup fast—just flip the standard toggles above and stay in 12 MP JPEG. |
+| **Pro & Pro XL** *(9 / 10 / 11 Pro)* | Includes **Pro Controls** (keep RAW off and resolution at **12 MP**, not 50 MP). Be sure to set **Macro Focus → Off** so Auto Macro doesn't hop onto the ultrawide (or tele-macro on 10/11 Pro) when you move closer. |
+| **Pro Fold** *(9 / 10 / 11 Pro Fold)* | **Best for a whole box:** keep the phone **folded** on an overhead magnetic stand (cover screen facing up, rear cameras pointing down; pair with a cheap Bluetooth shutter remote or 3-second timer). **Best for quick handheld sessions:** unfold the **8" inner display** as a giant viewfinder for spotting blurry cursive or clipped corners. *(Flex / Tabletop mode aims sideways, so it's only handy if cards are propped on an easel.)* |
 
 ### The Top-Down Orientation Trick
 When any phone is held dead flat facing straight down, its gravity sensor sits in a dead zone and can randomly tag consecutive photos as rotated 90° or 180°. To keep every shot oriented the same way:
@@ -73,37 +79,80 @@ When any phone is held dead flat facing straight down, its gravity sensor sits i
 2. Tilt it slightly (~10°) for a moment until the camera icons settle into that orientation.
 3. Lower it smoothly flat—without twisting—until the Framing Hints crosshairs line up, then shoot.
 
-### Moving Photos from Pixel to Mac
-Google discontinued its old Android File Transfer app for macOS, so use one of these instead:
-- **OpenMTP (USB, free):** Set your Pixel's USB mode to **File Transfer**, plug into your Mac, and copy straight out of `DCIM/Camera/`. Fast and leaves original files and timestamps untouched.
-- **macOS Image Capture (USB, built-in):** Set your Pixel's USB mode to **PTP / Photo Transfer** and import directly into a local folder—no extra software needed.
+### Moving Photos from Pixel to Mac or Windows
+- **Windows PC (USB or Quick Share):** Set your Pixel's USB mode to **File Transfer**, plug in, and copy straight out of `DCIM/Camera/` in File Explorer. Wirelessly, **Quick Share by Google** for Windows also transfers full originals over local Wi-Fi.
+- **OpenMTP (Mac, USB, free):** Google discontinued its old Android File Transfer app for macOS, so OpenMTP is the easiest wired replacement. Set USB mode to **File Transfer**, plug into your Mac, and copy straight out of `DCIM/Camera/`. Fast and leaves original files and timestamps untouched.
+- **macOS Image Capture (Mac, USB, built-in):** Set your Pixel's USB mode to **PTP / Photo Transfer** and import directly into a local folder—no extra software needed.
 - **`adb pull -a /sdcard/DCIM/Camera/` (USB, power users):** Great for large batches if you already have Android Platform Tools installed; keeps every byte and file date intact.
-- **LocalSend (Wi-Fi, free):** Install LocalSend on both your Pixel and Mac. Open LocalSend on your Pixel and pick photos directly from `DCIM/Camera/`—do **not** send them through Android's Share sheet, which can scrub metadata.
-- **Syncthing-Fork (Wi-Fi, hands-free):** Automatically mirrors a phone folder to your Mac over local Wi-Fi. Use **Syncthing-Fork** (available via F-Droid or GitHub; the original official Syncthing Android app was retired).
-- **Quick Share → macOS AirDrop (Wi-Fi):** Modern Pixels can send directly to a Mac when AirDrop is set to *"Everyone for 10 minutes."* It generally preserves original files from Pixel, though it's smart to check one test photo first before sending a whole box.
+- **LocalSend (Mac/Windows, Wi-Fi, free):** Install LocalSend on both your Pixel and computer. Open LocalSend on your Pixel and pick photos directly from `DCIM/Camera/`—do **not** send them through Android's Share sheet, which can scrub metadata.
+- **Syncthing-Fork (Mac/Windows, Wi-Fi, hands-free):** Automatically mirrors a phone folder to your computer over local Wi-Fi. Use **Syncthing-Fork** (available via F-Droid or GitHub; the original official Syncthing Android app was retired).
+- **Quick Share → macOS AirDrop (Mac, Wi-Fi):** Pixel 9, 10, and 11 can send directly to a Mac with no Mac app required—just set AirDrop on your Mac to *"Everyone for 10 minutes."* Direct transfers keep core camera EXIF dates, though macOS file creation dates may update to the transfer time; for large boxes where you want completely untouched files, USB or LocalSend is still the cleanest bet.
 
 ---
 
-## Other Android Phones (Samsung Galaxy, OnePlus, etc.)
+## Samsung Galaxy Phones
 
-The same principles apply across Samsung Galaxy, OnePlus, and other modern Android phones—the main catch is turning off HEIF format and aggressive "document scan" pop-ups.
+Samsung Galaxy phones—from the S24, S25, and S26 series to Z Fold and A-series models—capture crisp, detailed recipe card photos once you switch off a handful of One UI defaults (especially HEIF format and the automatic document scanner).
+
+### Best Lens & Zoom
+- **Index cards (3×5, 4×6, 5×7) → `2x` zoom on the main lens.** Using `2x` keeps card edges flat, lets you hold the phone comfortably higher without casting a shadow, and keeps large-sensor Galaxy cameras safely past their minimum focus distance.
+- **Full cookbook pages or large sheets → `1x` on the main lens.**
+- **Skip `0.5x` ultrawide, `3x`/`5x` telephoto, and dedicated Macro modes.** Ultrawide lenses soften corners indoors, telephoto lenses need too much height overhead, and dedicated 5 MP Macro modes on A-series phones have fixed focus and soft detail.
+
+### One UI Camera Settings
+Open the Camera app and tap the **Settings** gear (in One UI 7 and newer, tap the four-dot Quick Controls icon if the gear is tucked away). Adjust these before you start a session:
+
+| Setting | Where to find it | Set to | Why |
+| :--- | :--- | :--- | :--- |
+| **High efficiency pictures** *(HEIF)* | Settings > Advanced picture options *(or Save options on some A-series)* | **Off** | Saves standard `.jpg` files instead of `.heic` so RecipeBoxer can read them directly. |
+| **Scan documents and text** | Settings > Intelligent features *(or Intelligent optimization)* | **Off** | Stops the yellow "Scan" pop-up from auto-cropping, flattening, and bleaching your cards. |
+| **Scene optimizer** | Settings > Intelligent optimization | **Off** | Prevents AI color boosts from shifting aged paper tones between front and back. *(Dropping Intelligent optimization from Maximum to **Medium** also dials back heavy sharpening.)* |
+| **Focus enhancer** *(Ultra & 200 MP models)* | Yellow flower icon in viewfinder corner when close | **Off** | Keeps the camera on the crisp main lens instead of auto-switching to the softer ultrawide. |
+| **Motion photo** | Viewfinder toolbar / Quick Controls | **Off** | Avoids embedded video clips and keeps clean standalone JPEGs. |
+| **Flash** | Viewfinder toolbar / Quick Controls | **Off** | Prevents shiny hot spots and washed-out pencil writing. |
+| **Composition guide / Grid & Level** | Settings > General > Composition guide *(One UI 7/8)* or Settings > Grid lines *(One UI 6.1)* | **Grid lines and level** *(or Grid lines On + Shot suggestions)* | Gives you a 3×3 framing grid plus a live overhead leveler so shots stay flat and consistent. |
+| **RAW / Expert RAW** | Stay in standard **Photo** mode *(Pro mode: Advanced picture options > Pro mode picture format)* | **Off / JPEG** | RecipeBoxer doesn't open DNG/RAW files; standard 12 MP JPEG is faster and cleaner. |
+
+> [!TIP]
+> **Optional power-up for Galaxy S & Z models — Camera Assistant:** Samsung's free **Camera Assistant** add-on (available via the Galaxy Store or Good Lock) adds two handy switches for recipe boxes: turn **Auto lens switching → Off** so the phone never silently hops lenses at close range, and turn **2x crop zoom shortcut → On** for a one-tap lossless `2x` button on the main sensor.
+
+### Model & Generation Callouts (S24 → S26, Z Fold & A-Series)
+
+| Model / Generation | What to know for recipe cards |
+| :--- | :--- |
+| **Galaxy S24 / S25 / S26 Ultra** *(200 MP main)* | The large 200 MP sensor has a longer close-focus distance and shallower depth of field (especially at `f/1.4` on the S26 Ultra), which triggers **Focus enhancer** if you hover too close. Pull back slightly, shoot at **`2x`**, tap the yellow flower icon **Off**, and optionally turn off **Auto lens switching** in Camera Assistant. Stick to default **12 MP** output (no need for 50 MP or 200 MP mode). |
+| **Galaxy S24 / S25 / S26 & Plus** | 50 MP main sensor with a clean `2x` optical-quality crop and fewer close-focus quirks than the Ultra—just apply the One UI toggles above. |
+| **Galaxy Z Fold6 / Z Fold7 / Z Fold8** *(incl. Fold8 Ultra)* | Keep the phone **folded** (cover screen facing up) for overhead stands, or **unfolded** for handheld sessions when you want a big viewfinder to check tiny handwriting and borders. On **Z Fold7** and **Z Fold8 Ultra** (both 200 MP main), use the same `2x` + Focus enhancer **Off** habit as the S Ultra; **Z Fold6** and standard **Z Fold8** use 50 MP main sensors. |
+| **Galaxy A-Series** *(A35/A36, A55/A56)* | Simpler Camera menus (no Focus enhancer ultrawide jump and usually no Camera Assistant), which makes setup fast. Still switch **Off** *High efficiency pictures*, *Scan documents and text*, *Scene optimizer*, and *Motion photo*—and **skip the dedicated 5 MP Macro mode** under *More* in favor of `1x`/`2x` on the main lens. |
+| **Magnetic overhead stands** *(all Galaxy models)* | Even newer "Qi2 Ready" models (S25, S26, Z Fold7, Z Fold8) do **not** have magnets built into the phone body. For a MagSafe/Qi2 magnetic stand, snap on a **Qi2 / MagSafe-compatible magnetic case**—or use a padded spring clamp. |
+
+Use the same gentle [tilt-before-flattening trick](#the-top-down-orientation-trick) from the Pixel section so overhead shots don't randomly rotate.
+
+### Moving Photos from Samsung Galaxy to Mac or Windows
+- **Windows PC (USB or Quick Share):** Plug in via USB, switch the phone to **File Transfer**, and copy straight out of `DCIM/Camera/` in File Explorer. Wirelessly, native **Quick Share** works right out of the box (Samsung Quick Share from the Microsoft Store on Galaxy Books, or **Quick Share by Google** on any Windows 10/11 PC).
+- **Mac (USB — OpenMTP or `adb pull -a`):** Install **OpenMTP** (free), switch USB mode to **File Transfer**, and copy directly from `DCIM/Camera/` to keep original files and timestamps intact. Power users can also run `adb pull -a /sdcard/DCIM/Camera/`.
+- **Mac or Windows (Wi-Fi — LocalSend):** Install **LocalSend** on both devices, open LocalSend on your Galaxy phone, and pick photos directly from `DCIM/Camera/`—skip the Android Share sheet.
+- **Quick Share → macOS AirDrop (S24 / S25 / S26 on One UI 8.5+):** Native Quick Share ↔ AirDrop launched on the Galaxy S26 and rolled out via One UI 8.5 updates to the S25 and S24 (`Settings > Connected devices > Quick Share > Share with Apple devices`, with Mac AirDrop set to *"Everyone for 10 minutes"*). Avoid "Share as link" (cloud upload); direct transfers preserve core EXIF capture dates, though macOS file creation timestamps may update to the transfer time. For large boxes or older Galaxy models, **OpenMTP** or **LocalSend** is still the cleanest choice.
+
+---
+
+## Other Android Phones (OnePlus, Motorola, etc.)
+
+The same ground rules apply across OnePlus, Motorola, and other modern Android phones—the main things to watch for are HEIF format, auto-macro lens switching, and aggressive "document scan" pop-ups.
 
 ### Camera Settings to Check
 - **Save as JPEG (turn HEIF off):**
-  - *Samsung Galaxy:* `Camera Settings > Advanced picture options > High efficiency pictures` → **Off**.
   - *OnePlus:* `Camera Settings > Format` (or *Capture Format*) → **High Compatibility (JPEG)**.
-- **Turn off document-scan pop-ups and auto-tweaks:**
-  - *Samsung Galaxy:* Turn **off** **Scan documents and text** (under *Intelligent features*—this stops the yellow "Scan" button from cropping and bleaching your cards), **Scene optimizer**, and **Focus enhancer** (tap the yellow flower icon off when shooting close so it stays on the main lens).
-  - *OnePlus & others:* Turn **off** **AI Scene Enhancement**, **Auto Macro** (flower icon), **Motion Photo / Live Photo**, **Flash**, and any color filters.
+  - *Motorola & others:* Check Camera Settings for **HEIF / High efficiency** and switch it **Off** so photos save as standard `.jpg`.
+- **Turn off auto-tweaks and document pop-ups:** Turn **off** **AI Scene Enhancement**, **Auto Macro** (flower icon), **Motion Photo / Live Photo**, **Flash**, any **Document Scan** suggestions, and color filters.
 - **Turn on Grid and Leveler:**
-  - *Samsung Galaxy:* Turn on **Composition guide** / **Grid lines** (and *Shot suggestions* for the level guide).
   - *OnePlus:* Turn on **Grid** and **Level** under *Composition assistance* (or *Grid and guides*).
-- **Use `2x` zoom for index cards, `1x` for full pages,** and avoid `0.5x` ultrawide. Use the same gentle tilt-then-flatten habit described above so overhead shots don't randomly rotate.
+  - *Motorola & others:* Enable **Assistive grid** and **Leveler** in Camera Settings.
+- **Use `2x` zoom for index cards, `1x` for full pages,** and avoid `0.5x` ultrawide or low-res dedicated Macro lenses. Use the same gentle [tilt-before-flattening trick](#the-top-down-orientation-trick) so overhead shots don't randomly rotate.
 
 ### Transferring to Windows or Mac
-- **Windows PC:** Plug in via USB, switch the phone to **File Transfer**, and copy straight out of `DCIM/Camera/` in File Explorer.
+- **Windows PC:** Plug in via USB, switch the phone to **File Transfer**, and copy straight out of `DCIM/Camera/` in File Explorer (or use **Quick Share by Google** over Wi-Fi).
 - **Mac:** Use **OpenMTP** (USB), **LocalSend** (Wi-Fi—open LocalSend and pick files from `DCIM/Camera/` directly, never from the Android Share sheet), or `adb pull -a`.
-  - *Note for Samsung users:* Cross-platform Quick Share → AirDrop handoffs have had metadata-stripping quirks on some Galaxy models, so USB/OpenMTP or LocalSend is the safer bet.
 
 ---
 

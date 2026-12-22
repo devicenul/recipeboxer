@@ -146,7 +146,7 @@ An October 2026 internal audit found earlier benchmarks were compromised by mani
 
 ### User & Architecture Docs
 
-- [CAPTURING.md](CAPTURING.md) — Practical guide to photographing or scanning recipe cards (Pixel, Android, iPhone, and flatbed/sheetfed scanners) and transferring them without losing timestamps.
+- [CAPTURING.md](CAPTURING.md) — Practical guide to photographing or scanning recipe cards (Google Pixel, Samsung Galaxy, other Android phones, iPhone, and flatbed/sheetfed scanners) and transferring them without losing timestamps.
 - [docs/USER_GUIDE.md](docs/USER_GUIDE.md) — API key setup, privacy guidance, quality profiles, spend caps, legibility markers, and exporting.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Pipeline stages, `DeckBackground` likelihood ratios, path-cover optimization, `LLMClient` & `BudgetGuard`, and Schema v2.
 - [docs/EVALS.md](docs/EVALS.md) — Corpus tiers (`T0`–`T4`), black-box harness, `age`-encrypted vault, metrics, and honest baselines.
