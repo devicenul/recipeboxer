@@ -205,6 +205,49 @@ def has_verbatim(recipe: Dict[str, Any]) -> bool:
     return any(str(v).strip() for v in verb)
 
 
+def resolve_draft_hints(recipe: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
+    """Resolve ``(title_hint, note_hint)`` from a vault recipe entry.
+
+    Supports both ``draft_hint`` formats:
+    - ``dict``: ``{"title": ..., "note": ...}`` (legacy / manual curation format)
+    - ``str``: non-empty title/disambiguation string (as committed by Eval Set Builder)
+
+    Also incorporates an optional ``start_region`` (e.g. ``"top"``, ``"middle"``,
+    ``"bottom"``, ``"left"``, ``"right"``) referring to page 1 (the first supplied image).
+    """
+    raw_hint = recipe.get("draft_hint")
+    title_hint: Optional[str] = None
+    note_hint: Optional[str] = None
+
+    if isinstance(raw_hint, dict):
+        raw_title = raw_hint.get("title")
+        raw_note = raw_hint.get("note")
+        if isinstance(raw_title, str) and raw_title.strip():
+            title_hint = raw_title.strip()
+        if isinstance(raw_note, str) and raw_note.strip():
+            note_hint = raw_note.strip()
+    elif isinstance(raw_hint, str) and raw_hint.strip():
+        title_hint = raw_hint.strip()
+
+    raw_region = recipe.get("start_region")
+    if (not raw_region) and isinstance(raw_hint, dict):
+        raw_region = raw_hint.get("start_region")
+
+    if isinstance(raw_region, str):
+        region = raw_region.strip().lower()
+        if region:
+            region_sentence = (
+                f"This recipe starts in the {region} region of page 1 (the first supplied image)."
+            )
+            if note_hint:
+                sep = " " if note_hint[-1] in ".!?" else ". "
+                note_hint = f"{note_hint}{sep}{region_sentence}"
+            else:
+                note_hint = region_sentence
+
+    return title_hint, note_hint
+
+
 def draft_from_images_prompt(
     n_faces: int,
     title_hint: Optional[str] = None,
@@ -464,7 +507,7 @@ def draft_structured_gt(
                 summary["failed"] += 1
                 sys.stderr.write(f"[FAILED] {rid}: {e}\n")
                 continue
-        hint = recipe.get("draft_hint") or {}
+        title_hint, note_hint = resolve_draft_hints(recipe)
 
         success = False
         parsed_structured: Optional[Dict[str, Any]] = None
@@ -475,7 +518,7 @@ def draft_structured_gt(
         for attempt in range(max_retries + 1):
             if image_mode:
                 prompt = draft_from_images_prompt(
-                    len(faces), title_hint=hint.get("title"), note_hint=hint.get("note"),
+                    len(faces), title_hint=title_hint, note_hint=note_hint,
                     correction_note=correction_note,
                 )
                 prompt_hash = hashlib.sha256((prompt + "|" + "|".join(faces)).encode("utf-8")).hexdigest()

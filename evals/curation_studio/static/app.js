@@ -1146,6 +1146,73 @@ async function copyOutputReviewsMarkdown() {
 // ---------------------------------------------------------------------------
 // Eval Set Builder
 // ---------------------------------------------------------------------------
+const TILE_MODALITY_OPTIONS = [
+  ["HANDWRITTEN", "Handwritten (cursive or print)"],
+  ["TYPEWRITTEN", "Typed (typewriter)"],
+  ["PRINTED", "Printed (book or clipping)"],
+  ["MIXED", "Mixed"],
+];
+
+const GROUP_MODALITY_OPTIONS = [
+  ["HANDWRITTEN", "Handwritten (cursive or print)"],
+  ["TYPEWRITTEN", "Typed (typewriter)"],
+  ["PRINTED", "Printed (book or clipping)"],
+  ["mixed", "Mixed"],
+];
+
+const START_REGION_OPTIONS = [
+  ["", "Full page / single recipe"],
+  ["top", "Top (1st page)"],
+  ["middle", "Middle (1st page)"],
+  ["bottom", "Bottom (1st page)"],
+  ["left", "Left column (1st page)"],
+  ["right", "Right column (1st page)"],
+];
+
+let lastHighlightedFace = { stagedName: null, at: 0 };
+
+function scrollBuilderGridToFace(stagedName) {
+  if (!stagedName) return;
+  const now = Date.now();
+  if (lastHighlightedFace.stagedName === stagedName && now - lastHighlightedFace.at < 120) {
+    return;
+  }
+  lastHighlightedFace = { stagedName, at: now };
+
+  const grid = document.getElementById("b-image-grid");
+  if (!grid) return;
+  const tile = Array.from(grid.querySelectorAll(".img-tile")).find(
+    (node) => node.dataset.stagedName === stagedName
+  );
+  if (!tile) return;
+
+  const prefersReduced =
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const gridRect = grid.getBoundingClientRect();
+  const tileRect = tile.getBoundingClientRect();
+  const tileTopInGrid = tileRect.top - gridRect.top + grid.scrollTop;
+  const targetScrollTop = Math.max(
+    0,
+    tileTopInGrid - Math.max(0, (grid.clientHeight - tile.offsetHeight) / 2)
+  );
+  grid.scrollTo({ top: targetScrollTop, behavior: prefersReduced ? "auto" : "smooth" });
+
+  for (const prev of grid.querySelectorAll(".img-tile.tile-focus-highlight")) {
+    prev.classList.remove("tile-focus-highlight");
+    if (prev._highlightTimer) {
+      window.clearTimeout(prev._highlightTimer);
+      prev._highlightTimer = null;
+    }
+  }
+  void tile.offsetWidth;
+  tile.classList.add("tile-focus-highlight");
+  tile._highlightTimer = window.setTimeout(() => {
+    tile.classList.remove("tile-focus-highlight");
+    tile._highlightTimer = null;
+  }, 1800);
+}
+
 async function loadBuilderSessions(preferredSessionId = null) {
   try {
     const data = await apiJson("/api/builder/sessions");
@@ -1196,7 +1263,7 @@ async function openBuilderSession(sessionId) {
   state.builder.draft = draft;
   state.builder.selectedFaces = [];
   state.builder.activeGroupIndex = 0;
-  renderBuilder();
+  renderBuilder({ preserveScroll: false });
 }
 
 async function saveBuilderDraft(silent = false) {
@@ -1212,9 +1279,11 @@ async function saveBuilderDraft(silent = false) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(d),
     });
-    state.builder.draft = saved;
+    if (state.builder.draft === d && saved && typeof saved === "object") {
+      if (saved.updated_at !== undefined) d.updated_at = saved.updated_at;
+    }
     renderBuilderValidation();
-    if (!silent) setStatus(`Saved draft ${saved.session_id}`);
+    if (!silent) setStatus(`Saved draft ${d.session_id}`);
   } catch (err) {
     setStatus(`Save draft failed: ${err.message}`, true);
   }
@@ -1285,10 +1354,15 @@ function renderBuilderValidation() {
   }
 }
 
-function renderBuilder() {
+function renderBuilder({ preserveScroll = true, scrollGroupsToBottom = false } = {}) {
   const d = state.builder.draft;
   if (!d) return;
   if (state.tab === "builder") syncUrlFromState();
+
+  const grid = document.getElementById("b-image-grid");
+  const groupsEl = document.getElementById("b-groups-list");
+  const prevGridScroll = preserveScroll && grid ? grid.scrollTop : 0;
+  const prevGroupsScroll = preserveScroll && groupsEl ? groupsEl.scrollTop : 0;
 
   document.getElementById("b-tier").value = d.tier || "T4";
   document.getElementById("b-deck-id").value = d.deck_id || "d01";
@@ -1307,7 +1381,6 @@ function renderBuilder() {
 
   // Image Grid
   const used = assignedFaceSet(d);
-  const grid = document.getElementById("b-image-grid");
   grid.replaceChildren();
   for (const img of d.images) {
     const selPos = state.builder.selectedFaces.indexOf(img.staged_name);
@@ -1340,13 +1413,12 @@ function renderBuilder() {
     });
     thumbBtn.addEventListener("dblclick", () => openLightbox(src, img.original_name));
 
-    const modSelect = el("select", { "aria-label": `Modality for ${img.original_name}` }, [
-      el("option", { value: "HANDWRITTEN", textContent: "HANDWRITTEN" }),
-      el("option", { value: "PRINTED", textContent: "PRINTED" }),
-      el("option", { value: "TYPEWRITTEN", textContent: "TYPEWRITTEN" }),
-      el("option", { value: "MIXED", textContent: "MIXED" }),
-    ]);
-    modSelect.value = img.modality || "HANDWRITTEN";
+    const modSelect = el(
+      "select",
+      { "aria-label": `Modality for ${img.original_name}` },
+      TILE_MODALITY_OPTIONS.map(([val, label]) => el("option", { value: val, textContent: label }))
+    );
+    modSelect.value = img.modality === "mixed" ? "MIXED" : (img.modality || "HANDWRITTEN");
     modSelect.addEventListener("change", () => {
       img.modality = modSelect.value;
     });
@@ -1374,7 +1446,10 @@ function renderBuilder() {
     grid.appendChild(
       el(
         "div",
-        { className: `img-tile${isSel ? " selected" : ""}${isDist ? " distractor" : ""}` },
+        {
+          className: `img-tile${isSel ? " selected" : ""}${isDist ? " distractor" : ""}`,
+          "data-staged-name": img.staged_name,
+        },
         [
           thumbBtn,
           el("div", { className: "tile-name", textContent: img.original_name }),
@@ -1392,7 +1467,6 @@ function renderBuilder() {
   }
 
   // Recipe Groups List
-  const groupsEl = document.getElementById("b-groups-list");
   groupsEl.replaceChildren();
   const nameByStaged = new Map(d.images.map((i) => [i.staged_name, i.original_name]));
 
@@ -1419,6 +1493,17 @@ function renderBuilder() {
 
     const facesUl = el("ul", { className: "group-faces-list" });
     grp.faces.forEach((sname, fIdx) => {
+      const originalName = nameByStaged.get(sname) || sname;
+      const faceSrc = `/api/builder/sessions/${encodeURIComponent(d.session_id)}/image/${encodeURIComponent(sname)}`;
+      const faceBtn = el("button", {
+        type: "button",
+        className: "group-face-link",
+        title: "Click to zoom / inspect image",
+        "aria-label": `Zoom image ${fIdx + 1}: ${originalName}`,
+        textContent: `${fIdx + 1}. ${originalName}`,
+      });
+      faceBtn.addEventListener("click", () => openLightbox(faceSrc, originalName));
+
       const upBtn = el("button", { type: "button", className: "btn btn-sm btn-secondary", textContent: "↑", disabled: fIdx === 0 ? "disabled" : null });
       upBtn.addEventListener("click", () => {
         [grp.faces[fIdx - 1], grp.faces[fIdx]] = [grp.faces[fIdx], grp.faces[fIdx - 1]];
@@ -1432,25 +1517,52 @@ function renderBuilder() {
       });
       facesUl.appendChild(
         el("li", { className: "group-face-row" }, [
-          el("span", { textContent: `${fIdx + 1}. ${nameByStaged.get(sname) || sname}` }),
+          faceBtn,
           el("div", { className: "inline-btns" }, [upBtn, rmBtn]),
         ])
       );
     });
 
+    const focusFirstFace = () => {
+      if (grp.faces && grp.faces.length) {
+        scrollBuilderGridToFace(grp.faces[0]);
+      }
+    };
+
+    const regionId = `b-region-${gIdx}`;
+    const startRegionSel = el(
+      "select",
+      { id: regionId, "aria-label": `Recipe ${grp.recipe_id} start region (1st page)` },
+      START_REGION_OPTIONS.map(([val, label]) => el("option", { value: val, textContent: label }))
+    );
+    const normalizedRegion = (grp.start_region || "").trim().toLowerCase();
+    const validRegion = START_REGION_OPTIONS.some(([val]) => val === normalizedRegion);
+    startRegionSel.value = validRegion ? normalizedRegion : "";
+    startRegionSel.addEventListener("change", () => {
+      grp.start_region = startRegionSel.value;
+    });
+    startRegionSel.addEventListener("focus", focusFirstFace);
+    startRegionSel.addEventListener("click", focusFirstFace);
+
     const hintId = `b-hint-${gIdx}`;
-    const hintIn = el("input", { id: hintId, type: "text", value: grp.draft_hint || "", placeholder: "Optional title / page region hint (not a transcript)" });
+    const hintIn = el("input", {
+      id: hintId,
+      type: "text",
+      value: grp.draft_hint || "",
+      placeholder: "Optional title / disambiguation hint (e.g. Lemon Bars)",
+    });
     hintIn.addEventListener("input", () => {
       grp.draft_hint = hintIn.value;
     });
+    hintIn.addEventListener("focus", focusFirstFace);
+    hintIn.addEventListener("click", focusFirstFace);
 
-    const modSel = el("select", { "aria-label": `Recipe ${grp.recipe_id} modality` }, [
-      el("option", { value: "HANDWRITTEN", textContent: "HANDWRITTEN" }),
-      el("option", { value: "PRINTED", textContent: "PRINTED" }),
-      el("option", { value: "TYPEWRITTEN", textContent: "TYPEWRITTEN" }),
-      el("option", { value: "mixed", textContent: "mixed" }),
-    ]);
-    modSel.value = grp.modality || "HANDWRITTEN";
+    const modSel = el(
+      "select",
+      { "aria-label": `Recipe ${grp.recipe_id} modality` },
+      GROUP_MODALITY_OPTIONS.map(([val, label]) => el("option", { value: val, textContent: label }))
+    );
+    modSel.value = grp.modality === "MIXED" ? "mixed" : (grp.modality || "HANDWRITTEN");
     modSel.addEventListener("change", () => {
       grp.modality = modSel.value;
     });
@@ -1500,9 +1612,15 @@ function renderBuilder() {
           el("div", { className: "inline-btns" }, [activeBtn, delBtn]),
         ]),
         facesUl,
-        el("div", { className: "field-block" }, [
-          el("label", { for: hintId, textContent: "Optional Title / Region Draft Hint" }),
-          hintIn,
+        el("div", { className: "group-hint-row" }, [
+          el("div", { className: "field-block" }, [
+            el("label", { for: regionId, textContent: "Start Region (1st page)" }),
+            startRegionSel,
+          ]),
+          el("div", { className: "field-block" }, [
+            el("label", { for: hintId, textContent: "Optional Title / Disambiguation Hint" }),
+            hintIn,
+          ]),
         ]),
         el("div", { className: "group-meta-grid" }, [modSel, legSel, eraIn, polSel]),
         el("div", { className: "group-flags-row" }, [
@@ -1512,6 +1630,16 @@ function renderBuilder() {
       ])
     );
   });
+
+  if (preserveScroll) {
+    if (grid) grid.scrollTop = prevGridScroll;
+    if (groupsEl) {
+      groupsEl.scrollTop = scrollGroupsToBottom ? groupsEl.scrollHeight : prevGroupsScroll;
+    }
+  } else {
+    if (grid) grid.scrollTop = 0;
+    if (groupsEl) groupsEl.scrollTop = 0;
+  }
 }
 
 function createGroupFromSelection() {
@@ -1523,11 +1651,16 @@ function createGroupFromSelection() {
   }, 0) + 1;
   const rid = `r${String(nextNum).padStart(3, "0")}`;
   const firstImg = d.images.find((i) => i.staged_name === state.builder.selectedFaces[0]);
+  const initialModality =
+    firstImg && firstImg.modality === "MIXED"
+      ? "mixed"
+      : (firstImg && firstImg.modality) || "HANDWRITTEN";
   d.recipes.push({
     recipe_id: rid,
     faces: [...state.builder.selectedFaces],
     draft_hint: "",
-    modality: (firstImg && firstImg.modality) || "HANDWRITTEN",
+    start_region: "",
+    modality: initialModality,
     legibility: "good",
     era: "undated",
     pairing_inferred: false,
@@ -1538,7 +1671,7 @@ function createGroupFromSelection() {
   });
   state.builder.selectedFaces = [];
   state.builder.activeGroupIndex = d.recipes.length - 1;
-  renderBuilder();
+  renderBuilder({ preserveScroll: true, scrollGroupsToBottom: true });
   saveBuilderDraft(true);
 }
 
@@ -1565,6 +1698,7 @@ function selectNextUnassigned() {
   }
   state.builder.selectedFaces.push(nextImg.staged_name);
   renderBuilder();
+  scrollBuilderGridToFace(nextImg.staged_name);
 }
 
 async function commitEvalSet() {

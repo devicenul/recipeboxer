@@ -23,7 +23,7 @@ from fastapi import FastAPI, File, HTTPException, Query, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from evals import intake_real, vault
 from evals.metrics.extraction import match_recipes_by_content, score_recipe
@@ -227,10 +227,14 @@ class BuilderImageRecord(BaseModel):
     height: Optional[int] = None
 
 
+VALID_START_REGIONS = frozenset({"", "top", "middle", "bottom", "left", "right"})
+
+
 class BuilderRecipeGroup(BaseModel):
     recipe_id: str
     faces: List[str] = Field(default_factory=list)
     draft_hint: str = ""
+    start_region: str = ""
     modality: str = "HANDWRITTEN"
     legibility: str = "good"
     era: str = "undated"
@@ -239,6 +243,17 @@ class BuilderRecipeGroup(BaseModel):
     memorization_risk: bool = False
     score_policy: Literal["score", "exclude"] = "score"
     excluded_reason: Optional[str] = None
+
+    @field_validator("start_region", mode="before")
+    @classmethod
+    def _normalize_start_region(cls, value: Any) -> str:
+        if value is None:
+            return ""
+        cleaned = str(value).strip().lower()
+        if cleaned not in VALID_START_REGIONS:
+            valid_list = ", ".join(sorted(r for r in VALID_START_REGIONS if r))
+            raise ValueError(f"Invalid start_region {value!r}; expected one of: {valid_list}, or empty.")
+        return cleaned
 
 
 class BuilderDraftPayload(BaseModel):
@@ -408,6 +423,7 @@ def create_app(
                 "score_policy": r.get("score_policy", "score"),
                 "excluded_reason": r.get("excluded_reason"),
                 "draft_hint": r.get("draft_hint"),
+                "start_region": r.get("start_region"),
                 "in_default_sample": rid in sample_ids,
                 "review": reviews_map.get(rid),
             })
@@ -1279,6 +1295,7 @@ def create_app(
                 },
                 "structured_status": "pending_draft",
                 "draft_hint": grp.draft_hint.strip() or None,
+                "start_region": grp.start_region.strip().lower() or None,
                 "difficulty": {
                     "legibility": grp.legibility,
                     "faces": len(mapped_faces),

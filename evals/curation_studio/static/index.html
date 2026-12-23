@@ -442,74 +442,84 @@
         </div>
       </div>
 
-      <div class="builder-meta panel">
-        <h2>1. Target Deck Metadata &amp; Image Import</h2>
-        <div class="meta-inputs-grid">
-          <div class="field-block">
-            <label for="b-tier">Target Tier</label>
-            <select id="b-tier">
-              <option value="T4">T4 (Real-User Photos)</option>
-              <option value="T3">T3 (Real-World Modern)</option>
-              <option value="T1">T1 (Dev-Eval)</option>
-            </select>
-          </div>
-          <div class="field-block">
-            <label for="b-deck-id">Deck ID</label>
-            <input type="text" id="b-deck-id" value="d01" pattern="[A-Za-z0-9_-]+" aria-describedby="b-deck-help">
-            <span id="b-deck-help" class="hint">Letters, digits, _ or - (e.g. d01, kitchen_box_1)</span>
-          </div>
-          <div class="field-block">
-            <label for="b-deck-type">Deck Type</label>
-            <input type="text" id="b-deck-type" value="real_user" placeholder="real_user, mixed, homogeneous">
-          </div>
-          <div class="field-block checkbox-self">
-            <label><input type="checkbox" id="b-allow-shared" checked> Allow same image in multiple recipes (multi-recipe pages)</label>
-          </div>
-        </div>
-
-        <div class="import-row">
-          <div class="field-block upload-box">
-            <label for="b-file-input">Upload Images (Phone / Scanner)</label>
-            <input type="file" id="b-file-input" accept="image/*" multiple>
-            <span class="hint">GPS/device metadata is stripped on commit; DateTimeOriginal &amp; upright orientation are preserved.</span>
-          </div>
-          <form id="b-folder-form" class="folder-import-form">
-            <div class="field-block folder-input-wrap">
-              <label for="b-folder-path">Or Import Local Folder Path</label>
-              <input type="text" id="b-folder-path" placeholder="/Users/.../my_recipe_photos">
+      <details class="builder-meta panel" open>
+        <summary class="builder-meta-summary">
+          <span class="builder-meta-title">1. Target Deck Metadata &amp; Image Import</span>
+          <span class="builder-meta-toggle-hint">Click to collapse / expand</span>
+        </summary>
+        <div class="builder-meta-body">
+          <div class="meta-inputs-grid">
+            <div class="field-block">
+              <label for="b-tier">Target Tier</label>
+              <select id="b-tier">
+                <option value="T4">T4 (Real-User Photos)</option>
+                <option value="T3">T3 (Real-World Modern)</option>
+                <option value="T1">T1 (Dev-Eval)</option>
+              </select>
             </div>
-            <button type="submit" class="btn btn-secondary">Import Folder</button>
-          </form>
+            <div class="field-block">
+              <label for="b-deck-id">Deck ID</label>
+              <input type="text" id="b-deck-id" value="d01" pattern="[A-Za-z0-9_-]+" aria-describedby="b-deck-help">
+              <span id="b-deck-help" class="hint">Letters, digits, _ or - (e.g. d01, kitchen_box_1)</span>
+            </div>
+            <div class="field-block">
+              <label for="b-deck-type">Deck Type</label>
+              <input type="text" id="b-deck-type" value="real_user" placeholder="real_user, mixed, homogeneous">
+            </div>
+            <div class="field-block checkbox-self">
+              <label><input type="checkbox" id="b-allow-shared" checked> Allow same image in multiple recipes (multi-recipe pages)</label>
+            </div>
+          </div>
+
+          <div class="import-row">
+            <div class="field-block upload-box">
+              <label for="b-file-input">Upload Images (Phone / Scanner)</label>
+              <input type="file" id="b-file-input" accept="image/*" multiple>
+              <span class="hint">GPS/device metadata is stripped on commit; DateTimeOriginal &amp; upright orientation are preserved.</span>
+            </div>
+            <form id="b-folder-form" class="folder-import-form">
+              <div class="field-block folder-input-wrap">
+                <label for="b-folder-path">Or Import Local Folder Path</label>
+                <input type="text" id="b-folder-path" placeholder="/Users/.../my_recipe_photos">
+              </div>
+              <button type="submit" class="btn btn-secondary">Import Folder</button>
+            </form>
+          </div>
         </div>
-      </div>
+      </details>
 
       <div class="builder-grid">
         <!-- Left: Uploaded / Staged Images -->
-        <div class="panel">
-          <div class="section-bar">
-            <h2>2. Select Card Faces in Reading Order (<span id="b-img-count">0</span>)</h2>
-            <div class="inline-btns">
-              <button type="button" id="b-select-unassigned-btn" class="btn btn-secondary">Select Next Unassigned</button>
-              <button type="button" id="b-clear-sel-btn" class="btn btn-secondary">Clear Selection</button>
+        <div class="panel builder-pane">
+          <div class="builder-pane-header">
+            <div class="section-bar">
+              <h2>2. Select Card Faces in Reading Order (<span id="b-img-count">0</span>)</h2>
+              <div class="inline-btns">
+                <button type="button" id="b-select-unassigned-btn" class="btn btn-secondary">Select Next Unassigned</button>
+                <button type="button" id="b-clear-sel-btn" class="btn btn-secondary">Clear Selection</button>
+              </div>
             </div>
-          </div>
-          <p class="hint">Click images in Part 1 &rarr; Part 2 order to select them, toggle Distractor on non-recipe photos, or double-click to inspect full size.</p>
-          <div class="selection-bar">
-            <span id="b-selection-summary">0 selected</span>
-            <div class="inline-btns">
-              <button type="button" id="b-create-group-btn" class="btn btn-primary" disabled>Create Recipe Group from Selected</button>
-              <button type="button" id="b-add-to-active-btn" class="btn btn-secondary" disabled>Add to Active Group</button>
+            <p class="hint">Click images in Part 1 &rarr; Part 2 order to select them, toggle Distractor on non-recipe photos, or double-click to inspect full size.</p>
+            <p class="hint modality-legend"><strong>Modality:</strong> Handwritten = cursive or hand-printed &middot; Typed = typewriter &middot; Printed = book or clipping &middot; Mixed = combination.</p>
+            <div class="selection-bar">
+              <span id="b-selection-summary">0 selected</span>
+              <div class="inline-btns">
+                <button type="button" id="b-create-group-btn" class="btn btn-primary" disabled>Create Recipe Group from Selected</button>
+                <button type="button" id="b-add-to-active-btn" class="btn btn-secondary" disabled>Add to Active Group</button>
+              </div>
             </div>
           </div>
           <div id="b-image-grid" class="image-grid"></div>
         </div>
 
         <!-- Right: Recipe Groups & Metadata (No Transcription Required) -->
-        <div class="panel">
-          <div class="section-bar">
-            <h2>3. Recipe Groups &amp; GT Metadata (<span id="b-group-count">0</span>)</h2>
+        <div class="panel builder-pane">
+          <div class="builder-pane-header">
+            <div class="section-bar">
+              <h2>3. Recipe Groups &amp; GT Metadata (<span id="b-group-count">0</span>)</h2>
+            </div>
+            <p class="hint">Only grouping &amp; evaluation metadata is needed here (no manual transcription &mdash; text GT stays <code>pending_draft</code>). Click an image name to zoom, or focus a hint/region to jump to its first scan.</p>
           </div>
-          <p class="hint">Only grouping &amp; evaluation metadata is needed here (no manual recipe transcription — text GT stays <code>pending_draft</code>).</p>
           <div id="b-groups-list" class="groups-list"></div>
           <div id="b-commit-result" class="commit-result" hidden></div>
         </div>

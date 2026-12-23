@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+from typing import Any, Dict, List
 from unittest.mock import MagicMock
 
 import pytest
@@ -27,6 +28,7 @@ from evals.curation_t3.draft_structured import (
     draft_structured_gt,
     draft_structured_prompt,
     fuzzy_match_substring_cer,
+    resolve_draft_hints,
     validate_draft_against_verbatim,
 )
 from evals.curation_t3.memorization_probe import (
@@ -398,3 +400,219 @@ def test_generate_spotcheck_html_package(tmp_path: Path) -> None:
     readme_content = (out_dir / "README.md").read_text(encoding="utf-8")
     assert "How to Open the Review Package" in readme_content
     assert "r001" in readme_content
+
+
+# ---------------------------------------------------------------------------
+# 7. Draft Hints & Start Region Resolution Tests (WP-T3I / Builder compat)
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_draft_hints_formats_and_start_region() -> None:
+    # None / missing / blank
+    assert resolve_draft_hints({}) == (None, None)
+    assert resolve_draft_hints({"draft_hint": None, "start_region": None}) == (None, None)
+    assert resolve_draft_hints({"draft_hint": "   ", "start_region": "  "}) == (None, None)
+
+    # String draft_hint (as committed by Eval Set Builder)
+    assert resolve_draft_hints({"draft_hint": "  Lemon Bars  "}) == ("Lemon Bars", None)
+
+    # Dict draft_hint (legacy / manual curation format)
+    assert resolve_draft_hints(
+        {"draft_hint": {"title": "Oat Drops", "note": "back continues"}}
+    ) == ("Oat Drops", "back continues")
+    assert resolve_draft_hints(
+        {"draft_hint": {"title": "  Oat Drops ", "note": "   "}}
+    ) == ("Oat Drops", None)
+    assert resolve_draft_hints(
+        {"draft_hint": {"note": "handwritten margin recipe"}}
+    ) == (None, "handwritten margin recipe")
+
+    # start_region with string draft_hint
+    title, note = resolve_draft_hints({"draft_hint": "Top Salad", "start_region": "  TOP "})
+    assert title == "Top Salad"
+    assert note is not None
+    assert "top" in note
+    assert "page 1" in note
+    assert "first supplied image" in note
+
+    # start_region combined with dict draft_hint that already has a note
+    title2, note2 = resolve_draft_hints(
+        {
+            "draft_hint": {"title": "Peach Cobbler", "note": "continues on verso"},
+            "start_region": "bottom",
+        }
+    )
+    assert title2 == "Peach Cobbler"
+    assert note2 == (
+        "continues on verso. This recipe starts in the bottom region of page 1 (the first supplied image)."
+    )
+
+    # Existing note ending in punctuation avoids double period
+    _, note3 = resolve_draft_hints(
+        {
+            "draft_hint": {"title": "Rolls", "note": "Ignore top recipe."},
+            "start_region": "right",
+        }
+    )
+    assert note3 == (
+        "Ignore top recipe. This recipe starts in the right region of page 1 (the first supplied image)."
+    )
+
+    # start_region alone without draft_hint
+    title4, note4 = resolve_draft_hints({"draft_hint": None, "start_region": "left"})
+    assert title4 is None
+    assert note4 == "This recipe starts in the left region of page 1 (the first supplied image)."
+
+
+def test_draft_from_images_handles_string_dict_none_hints_and_start_region(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Offline mocked-client test covering single- and multi-face recipes with str/dict/None draft_hint + start_region."""
+    from evals.curation_t3 import draft_structured as ds
+    import evals.vault as v_mod
+
+    corpus = tmp_path / "corpus"
+    (corpus / "d01").mkdir(parents=True)
+    for fname in ("p1.jpg", "p2.jpg", "p3.jpg"):
+        (corpus / "d01" / fname).write_bytes(b"\xff\xd8fake\xff\xd9")
+
+    gt_doc = {
+        "schema": "rb-gt/1",
+        "tier": "T4",
+        "decks": [
+            {
+                "deck_id": "d01",
+                "recipes": [
+                    # Single-face recipe committed by Builder: str draft_hint + start_region
+                    {
+                        "recipe_id": "r001",
+                        "faces": ["p1.jpg"],
+                        "verbatim": [],
+                        "structured": None,
+                        "structured_status": "pending_draft",
+                        "draft_hint": "Top Salad",
+                        "start_region": "top",
+                    },
+                    # Multi-face recipe: dict draft_hint + start_region (starts bottom of page 1, continues page 2)
+                    {
+                        "recipe_id": "r002",
+                        "faces": ["p1.jpg", "p2.jpg"],
+                        "verbatim": [],
+                        "structured": None,
+                        "structured_status": "pending_draft",
+                        "draft_hint": {"title": "Bottom Stew", "note": "continues onto page 2"},
+                        "start_region": "bottom",
+                    },
+                    # Single-face recipe: None draft_hint + start_region
+                    {
+                        "recipe_id": "r003",
+                        "faces": ["p3.jpg"],
+                        "verbatim": [],
+                        "structured": None,
+                        "structured_status": "pending_draft",
+                        "draft_hint": None,
+                        "start_region": "middle",
+                    },
+                ],
+            }
+        ],
+    }
+
+    vault_file = tmp_path / "t4.gt.enc"
+    vault_file.write_bytes(b"ENC")
+
+    saved: Dict[str, Any] = {}
+    monkeypatch.setattr(v_mod, "decrypt_bytes", lambda b, identity_path=None: json.dumps(gt_doc).encode("utf-8"))
+
+    def _fake_enc(b: bytes, recipients_path: Any = None) -> bytes:
+        saved["payload"] = json.loads(b.decode("utf-8"))
+        return b"NEW_ENC"
+
+    monkeypatch.setattr(v_mod, "encrypt_bytes", _fake_enc)
+    monkeypatch.setattr(
+        ds,
+        "load_face_parts",
+        lambda recipe, deck_id, corpus_dir, types_mod: [{"face": f} for f in recipe["faces"]],
+    )
+
+    responses = [
+        {
+            "verbatim": ["Top Salad\n1 cup greens\nToss well."],
+            "structured": {
+                "title": "Top Salad",
+                "yield": None,
+                "source_note": None,
+                "ingredients": [{"raw": "1 cup greens", "quantity": "1", "unit": "cup", "item": "greens", "section": None}],
+                "directions": ["Toss well."],
+                "notes": [],
+            },
+        },
+        {
+            "verbatim": ["Bottom Stew\n2 cups broth", "Simmer 1 hour."],
+            "structured": {
+                "title": "Bottom Stew",
+                "yield": None,
+                "source_note": None,
+                "ingredients": [{"raw": "2 cups broth", "quantity": "2", "unit": "cups", "item": "broth", "section": None}],
+                "directions": ["Simmer 1 hour."],
+                "notes": [],
+            },
+        },
+        {
+            "verbatim": ["Middle Biscuit\n1 cup flour\nBake hot."],
+            "structured": {
+                "title": "Middle Biscuit",
+                "yield": None,
+                "source_note": None,
+                "ingredients": [{"raw": "1 cup flour", "quantity": "1", "unit": "cup", "item": "flour", "section": None}],
+                "directions": ["Bake hot."],
+                "notes": [],
+            },
+        },
+    ]
+
+    captured_prompts: List[str] = []
+
+    def _fake_generate_content(**kwargs: Any) -> MagicMock:
+        idx = len(captured_prompts)
+        captured_prompts.append(kwargs["contents"][0])
+        resp = MagicMock()
+        resp.text = json.dumps(responses[idx])
+        resp.usage_metadata = MagicMock(prompt_token_count=100, candidates_token_count=50, thoughts_token_count=0)
+        return resp
+
+    mock_client = MagicMock()
+    mock_client.models.generate_content.side_effect = _fake_generate_content
+
+    code, summary = draft_structured_gt(
+        vault_file=vault_file,
+        client=mock_client,
+        from_images=True,
+        corpus_dir=corpus,
+    )
+
+    assert code == 0
+    assert summary["drafted"] == 3
+    assert summary["drafted_from_images"] == 3
+    assert summary["failed"] == 0
+    assert len(captured_prompts) == 3
+
+    # Prompt 1: single-face, string draft_hint + start_region="top"
+    assert '"Top Salad"' in captured_prompts[0]
+    assert "top region of page 1 (the first supplied image)" in captured_prompts[0]
+    assert "exactly 1 string(s)" in captured_prompts[0]
+
+    # Prompt 2: multi-face, dict draft_hint + start_region="bottom"
+    assert '"Bottom Stew"' in captured_prompts[1]
+    assert "continues onto page 2" in captured_prompts[1]
+    assert "bottom region of page 1 (the first supplied image)" in captured_prompts[1]
+    assert "exactly 2 string(s)" in captured_prompts[1]
+
+    # Prompt 3: single-face, None draft_hint + start_region="middle"
+    assert "titled approximately" not in captured_prompts[2]
+    assert "middle region of page 1 (the first supplied image)" in captured_prompts[2]
+    assert "exactly 1 string(s)" in captured_prompts[2]
+
+    # All three recipes drafted and re-encrypted cleanly
+    titles = [r["structured"]["title"] for r in saved["payload"]["decks"][0]["recipes"]]
+    assert titles == ["Top Salad", "Bottom Stew", "Middle Biscuit"]

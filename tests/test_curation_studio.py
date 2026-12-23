@@ -18,7 +18,7 @@ import pytest
 
 from evals import vault
 from evals.curation_studio import __main__ as studio_cli
-from evals.curation_studio.server import create_app
+from evals.curation_studio.server import BuilderRecipeGroup, create_app
 from evals.scoring.evaluator import score_evaluation
 
 
@@ -659,3 +659,135 @@ def test_cli_build_studio_url_and_deep_link_flags(
     assert opened_urls == [expected]
     assert uvicorn_calls == [("fake-app", "127.0.0.1", 8765)]
     assert expected in capsys.readouterr().out
+
+
+def test_builder_start_region_validation_persistence_commit_and_backcompat(
+    tmp_path: Path, patched_vault: None
+) -> None:
+    # 1. Model-level normalization & validation
+    for raw, expected in [
+        ("", ""),
+        (None, ""),
+        ("  TOP ", "top"),
+        ("Middle", "middle"),
+        ("bottom", "bottom"),
+        (" LEFT", "left"),
+        ("right ", "right"),
+    ]:
+        grp = BuilderRecipeGroup(recipe_id="r001", faces=["a.jpg"], start_region=raw)  # type: ignore[arg-type]
+        assert grp.start_region == expected
+
+    with pytest.raises(ValueError, match="Invalid start_region"):
+        BuilderRecipeGroup(recipe_id="r001", faces=["a.jpg"], start_region="diagonal")
+
+    # 2. End-to-end draft persistence, backwards-compatible load, commit, and spotcheck exposure
+    repo = tmp_path / "repo"
+    (repo / "evals" / "vault").mkdir(parents=True, exist_ok=True)
+    fb = tmp_path / "external_fb"
+
+    app = create_app(repo_root=repo, feedback_dir=fb)
+    client = TestClient(app)
+
+    sess = client.post(
+        "/api/builder/sessions",
+        json={"tier": "T4", "deck_id": "d_regions", "deck_type": "real_user"},
+    ).json()
+    sid = sess["session_id"]
+
+    up = client.post(
+        f"/api/builder/sessions/{sid}/upload",
+        files=[
+            ("files", ("page1.jpg", _make_jpeg_bytes((245, 240, 230)), "image/jpeg")),
+            ("files", ("page2.jpg", _make_jpeg_bytes((235, 230, 220)), "image/jpeg")),
+        ],
+    )
+    assert up.status_code == 200
+    draft = up.json()["draft"]
+    img1, img2 = [i["staged_name"] for i in draft["images"]]
+
+    # Simulate an older draft.json on disk that omits start_region completely
+    legacy_draft = dict(draft)
+    legacy_draft["recipes"] = [
+        {
+            "recipe_id": "r001",
+            "faces": [img1],
+            "draft_hint": "Legacy Cake",
+            "modality": "HANDWRITTEN",
+            "legibility": "good",
+            "era": "undated",
+        }
+    ]
+    draft_file = fb / "staging" / sid / "draft.json"
+    draft_file.write_text(json.dumps(legacy_draft), encoding="utf-8")
+
+    loaded = client.get(f"/api/builder/sessions/{sid}")
+    assert loaded.status_code == 200
+    assert loaded.json()["recipes"][0]["start_region"] == ""
+
+    # Invalid start_region rejected by PUT
+    bad_draft = loaded.json()
+    bad_draft["recipes"][0]["start_region"] = "center-ish"
+    assert client.put(f"/api/builder/sessions/{sid}", json=bad_draft).status_code == 422
+
+    # Save multi-recipe + multi-face groups with start_region (including casing/whitespace) and empty
+    good_draft = loaded.json()
+    good_draft["recipes"] = [
+        {
+            "recipe_id": "r001",
+            "faces": [img1],
+            "draft_hint": "  Top Soup  ",
+            "start_region": "  TOP ",
+            "modality": "PRINTED",
+            "legibility": "good",
+            "era": "1970s",
+        },
+        {
+            "recipe_id": "r002",
+            "faces": [img1, img2],
+            "draft_hint": "Bottom Stew",
+            "start_region": "bottom",
+            "modality": "HANDWRITTEN",
+            "legibility": "fair",
+            "era": "1970s",
+        },
+        {
+            "recipe_id": "r003",
+            "faces": [img2],
+            "draft_hint": "   ",
+            "start_region": "",
+            "modality": "TYPEWRITTEN",
+            "legibility": "good",
+            "era": "undated",
+        },
+    ]
+    put_res = client.put(f"/api/builder/sessions/{sid}", json=good_draft)
+    assert put_res.status_code == 200
+    assert put_res.json()["recipes"][0]["start_region"] == "top"
+    assert put_res.json()["recipes"][1]["start_region"] == "bottom"
+    assert put_res.json()["recipes"][2]["start_region"] == ""
+
+    # Reload from disk to confirm persistence
+    reloaded = client.get(f"/api/builder/sessions/{sid}").json()
+    assert [r["start_region"] for r in reloaded["recipes"]] == ["top", "bottom", ""]
+
+    # Commit and inspect encrypted vault JSON
+    commit_res = client.post(f"/api/builder/sessions/{sid}/commit")
+    assert commit_res.status_code == 200
+
+    gt_doc = json.loads((repo / "evals" / "vault" / "t4.gt.enc").read_text(encoding="utf-8"))
+    by_id = {r["recipe_id"]: r for r in gt_doc["decks"][0]["recipes"]}
+    assert by_id["r001"]["draft_hint"] == "Top Soup"
+    assert by_id["r001"]["start_region"] == "top"
+    assert by_id["r002"]["draft_hint"] == "Bottom Stew"
+    assert by_id["r002"]["start_region"] == "bottom"
+    assert by_id["r003"]["draft_hint"] is None
+    assert by_id["r003"]["start_region"] is None
+
+    # Spot-Check API exposes start_region cleanly without breaking existing contract
+    sc = client.get("/api/spotcheck/recipes?tier=T4&deck_id=d_regions&mode=all")
+    assert sc.status_code == 200
+    sc_by_id = {item["recipe_id"]: item for item in sc.json()["items"]}
+    assert sc_by_id["r001"]["draft_hint"] == "Top Soup"
+    assert sc_by_id["r001"]["start_region"] == "top"
+    assert sc_by_id["r002"]["start_region"] == "bottom"
+    assert sc_by_id["r003"]["start_region"] is None
